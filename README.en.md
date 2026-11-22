@@ -207,6 +207,8 @@ Each channel's pool, check-in and policies are fully independent: switch channel
 
 API keys of custom providers live in the same pool: they appear next to built-in channels on the pool page, where you can add / remove keys, enable or disable them, set a cost tier and batch-export. They have no check-in or credit-refresh entry, and multiple keys are always used in **round-robin** (time/credit based ordering would always pick the first key, since such keys have no expiry or balance).
 
+Once you name a custom provider in **Model catalog → Channel override** or **Channel priority → per-model override**, it joins the candidate set for that same-named model (built-in channels still win by default, and ambiguous bare names are never guessed). Requests are forwarded with the provider's upstream model name while the client keeps seeing the requested name.
+
 > **About the two Cline channels (Free / Pass)**
 >
 > - Cline is a **standard OpenAI-compatible upstream** (`api.cline.bot`) with no signing and no desktop dependency: device authorization needs one confirmation click in the browser and credentials renew themselves (the access token rotates hourly).

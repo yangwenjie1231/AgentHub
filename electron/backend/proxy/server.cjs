@@ -96,6 +96,39 @@ function emitRequestThrottled() {
   }, 2000);
 }
 
+/** 模型级配置里点名的渠道（大小写不敏感）。自建提供商也会作为值出现——
+ *  这就是「渠道覆盖 / 模型级覆盖」里选中提供商后允许它参与该模型路由的开关。 */
+function explicitChannelsFor(model, settings) {
+  const out = new Set();
+  const lower = String(model || "").toLowerCase();
+  const ov = settings.modelOverrides || {};
+  for (const [k, v] of Object.entries(ov)) {
+    if (k.toLowerCase() === lower && typeof v === "string" && v) out.add(v.toLowerCase());
+  }
+  const prioMap = settings.modelChannelPriority || {};
+  for (const [k, v] of Object.entries(prioMap)) {
+    if (k.toLowerCase() !== lower || !Array.isArray(v)) continue;
+    for (const c of v) if (c) out.add(String(c).toLowerCase());
+  }
+  return out;
+}
+
+/** 模型 → 候选渠道：内置归属 + **被模型级配置点名的自建提供商**。
+ *  提供商默认不参与裸名竞争（防静默遮蔽，见 provider.findUniqueByBareModel）；
+ *  只有在「模型目录 · 渠道覆盖」或「渠道优先级 · 模型级覆盖」里点了它的名字，才把它拉进
+ *  该模型的候选集合。这样默认行为不变（内置优先、歧义不猜），而自建提供商可以被显式钉死/排序。 */
+function modelOwnersFor(model, settings) {
+  const owners = adapters.modelOwners(model, settings);
+  const explicit = explicitChannelsFor(model, settings);
+  if (!explicit.size) return owners;
+  for (const id of provider.ownersOf(model)) {
+    if (!explicit.has(String(id).toLowerCase())) continue;
+    if (!adapters.channelOn(id, settings)) continue;
+    if (!owners.includes(id)) owners.push(id);
+  }
+  return owners;
+}
+
 /** 渠道选择：提供商前缀直达 → 单源强制 → per-model 覆盖 → 打分（健康度×余额）/ 指定渠道优先。
  *  关闭的渠道（上游启闭）不参与：modelOwners 已过滤（单源 → 空 → 400），
  *  key.route 指到关闭渠道按 auto 走（钉死的渠道被关后不能把请求带进死胡同） */
@@ -104,7 +137,7 @@ function resolveChannel(key, model, settings) {
   // 剥前缀再映射，与内置适配器「收到客户端模型名、自己改写」的契约一致，调度层不需要第二套命名口径。
   const slug = provider.parseModelRef(model);
   if (slug) return { channel: slug };
-  const owners = adapters.modelOwners(model, settings);
+  const owners = modelOwnersFor(model, settings);
   if (owners.length === 1) return { channel: owners[0] }; // 模型仅存在于单渠道目录 → 强制
   if (key.route !== "auto" && adapters.channelOn(key.route, settings)) {
     // 虚拟统一名不能透传给未配置映射的渠道；非虚拟模型保留「指定渠道透传试错」的既有语义。
@@ -1205,7 +1238,7 @@ async function handleChat(req, res, settings, surface, convNotes) {
       //（模型目录的物理边界，靠回退模型兜底）。
       // 备选渠道的先后按渠道优先级表（主渠道已在 resolveChannel 里按同一张表选过；
       // key.route / modelOverrides / fixed 这类显式钉死仍优先）。可用性仍是第一键，issue #86
-      const owners = adapters.modelOwners(chainModel, settings).filter((c) => c !== resolved.channel);
+      const owners = modelOwnersFor(chainModel, settings).filter((c) => c !== resolved.channel);
       const orderedOwners = sortChannelsForModel(owners, chainModel, settings, routeOrderOf(key, settings));
       // Key 白名单过滤：allowedChannels 非空时，候选队列只留白名单内的渠道（主渠道 + 备选一起过）
       let queue = [resolved.channel, ...orderedOwners];
@@ -1948,6 +1981,7 @@ module.exports = { start, stop, stopAsync, drainAndStop, status, channelHealthSn
   channelScore, costFirstScore, tierGroups, cmpByOrder, routeOrderOf, pickByOrder, routeUsable,
   // 别名优先级链与显式渠道优先级（tools/proxy-alias-priority-selftest.cjs 行为断言用）
   aliasTargetsOf, channelPriorityOf, priorityRank, sortChannelsForModel, resolveChannel,
+  modelOwnersFor, explicitChannelsFor,
   // 故障转移规模纯函数（tools/proxy-failover-selftest.cjs 边界断言用）
   normalizeChannelFailoverMax, perModelUpstreamBudget,
   // 候选队列耗尽文案（scripts/test-concurrency-message.cjs 行为断言用）

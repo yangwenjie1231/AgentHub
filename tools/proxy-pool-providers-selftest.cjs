@@ -19,8 +19,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const store = require("../electron/backend/proxy/store.cjs");
+const config = require("../electron/backend/config.cjs");
 const provider = require("../electron/backend/proxy/provider.cjs");
 const pool = require("../electron/backend/proxy/pool.cjs");
+const adapters = require("../electron/backend/proxy/adapters.cjs");
+const server = require("../electron/backend/proxy/server.cjs");
 const index = require("../electron/backend/proxy/index.cjs");
 
 let pass = 0;
@@ -39,7 +42,7 @@ const created = provider.create({
   id: ID,
   display: "ACME 测试",
   baseUrl: "https://api.acme.test/v1",
-  models: ["m1"],
+  models: ["m1", { model: "glm-5.3", upstream: "relay-glm-5.3" }],
 });
 ok("创建提供商成功", created.ok);
 ok("启用的提供商出现在 channelList（路由可见）", store.channelList().some((c) => c.id === ID && c.kind === "openai_compat"));
@@ -73,6 +76,24 @@ console.log("2. 调度策略");
 ok("创建时默认策略落 round_robin（expire_first 会让多 Key 永远只用第一把）",
   (store.listAgents().find((a) => a.id === ID) || {}).poolStrategy === "round_robin");
 ok("提供商可写 round_robin", store.setPoolStrategy(ID, "round_robin") === true);
+
+// ===== 2.1 自建提供商参与「模型级覆盖」路由 =====
+console.log("2.1 模型级覆盖点名提供商");
+ok("提供商声明了内置同名模型（glm-5.3）", provider.ownersOf("glm-5.3").includes(ID));
+ok("带 slug/ 前缀的请求不算裸名（直达语义）", provider.ownersOf(`${ID}/m1`).length === 0);
+const base = {
+  ...config.loadConfig().proxy,
+  channelPriority: [], modelChannelPriority: {}, modelOverrides: {},
+};
+const key0 = { route: "auto", routeOrder: "" };
+const defaultPick = server.resolveChannel(key0, "glm-5.3", base).channel;
+ok("默认不点名：裸名仍只走内置渠道", !!defaultPick && defaultPick !== ID);
+ok("默认候选集不含提供商", !server.modelOwnersFor("glm-5.3", base).includes(ID));
+const pinned = { ...base, modelOverrides: { "glm-5.3": ID } };
+ok("渠道覆盖点名提供商 → 主渠道即提供商", server.resolveChannel(key0, "glm-5.3", pinned).channel === ID);
+const prio = { ...base, modelChannelPriority: { "glm-5.3": [ID] } };
+ok("模型级优先级点名提供商 → 主渠道即提供商", server.resolveChannel(key0, "glm-5.3", prio).channel === ID);
+ok("上游真名按提供商的 upstream 映射", adapters.get(ID).upstreamFor("glm-5.3") === "relay-glm-5.3");
 
 // ===== 3. 停用 / 启用 =====
 console.log("3. 启停与视图");

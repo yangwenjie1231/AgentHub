@@ -29,7 +29,7 @@ const mainTab = ref<"catalog" | "alias" | "reverse" | "priority">("catalog");
 const ruleDialogOpen = ref(false);
 
 // 渠道候选 = 号池当前渠道（渠道后续扩充时自动跟进，不写死）
-const channels = ref<{ id: string; display: string }[]>([]);
+const channels = ref<{ id: string; display: string; kind?: string; baseUrl?: string }[]>([]);
 const CHANNEL_OPTIONS = computed<{ value: "" | ProxyChannelId; label: string }[]>(() => [
   { value: "", label: "自动（打分）" },
   ...channels.value.map((c) => ({ value: c.id as ProxyChannelId, label: c.display })),
@@ -211,7 +211,7 @@ function editReverseAlias(name: string, targetMap: Record<string, string>) {
 async function refresh() {
   try {
     models.value = await api.proxyModels();
-    channels.value = await api.proxyPool().catch(() => channels.value);
+    channels.value = await api.proxyPoolProviders().catch(() => channels.value);
     // 渠道启闭：当前页签指向被关闭的渠道时回落「全部」（上游启闭后模型页立即跟随）
     if (activeTab.value && !channels.value.some((c) => c.id === activeTab.value)) activeTab.value = "";
     err.value = "";
@@ -792,7 +792,7 @@ onMounted(async () => {
             <input v-model="reverseName" class="input" style="width: 240px" placeholder="统一名称（如 glm-5.3-flash）" />
           </div>
           <div class="rev-channels-grid">
-            <div v-for="c in channels" :key="c.id" class="rev-ch-item">
+            <div v-for="c in channels.filter((x) => x.kind !== 'openai_compat')" :key="c.id" class="rev-ch-item">
               <span class="rev-ch-label">{{ c.display }}：</span>
               <el-select
                 class="f-el-select"
@@ -852,6 +852,7 @@ onMounted(async () => {
         <div class="set-desc" style="margin-bottom: 10px">
           顺序即优先级：靠前的渠道先接，降级 / 号池耗尽时按顺序往后切（仍受「单请求最多尝试渠道数」限制）。
           未列出的渠道排在最后，彼此按「渠道路由策略」打分。这里只影响<b>渠道先后</b>，不改变模型名。
+          <b>自建提供商也会出现在下拉里</b>：只有在「模型级覆盖」里点了它，它才参与该模型的路由（默认仍内置优先、歧义不猜）。
         </div>
 
         <div class="prio-title">全局默认顺序</div>
@@ -887,6 +888,7 @@ onMounted(async () => {
         <div class="prio-title" style="margin-top: 16px">模型级覆盖</div>
         <div class="set-desc" style="margin-bottom: 8px">
           只给个别模型单独排（例如让 gpt-4o 固定先走 Trae），优先于上面的全局顺序。键是<b>实际转发模型名</b>——别名链请填目标模型。
+          选一个自建提供商加入，就等于允许它参与该模型的竞争（它会用自己的上游模型名转发，响应仍保持请求值）。
         </div>
         <div class="alias-form">
           <el-select v-model="overrideModel" class="f-el-select" popper-class="glass-popper" :persistent="false" style="width: 260px" placeholder="选择模型" filterable>
@@ -1512,3 +1514,4 @@ onMounted(async () => {
   color: var(--text-3);
 }
 </style>
+

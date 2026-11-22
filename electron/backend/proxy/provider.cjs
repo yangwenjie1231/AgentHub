@@ -347,6 +347,34 @@ function findUniqueByBareModel(model) {
   return hits.length === 1 ? hits[0] : null;
 }
 
+/** 提供商是否声明了该客户端模型名（模型名或别名，大小写不敏感）。
+ *  `upstream` 不算：客户端请求的是客户端名，上游真名只在转发时使用。 */
+function providerDeclares(row, model) {
+  const target = String(model || "").trim().toLowerCase();
+  if (!target) return false;
+  for (const m of row.models || []) {
+    const names = typeof m === "string"
+      ? [m]
+      : m && m.model
+        ? [m.model, ...(Array.isArray(m.aliases) ? m.aliases : [])]
+        : [];
+    if (names.some((n) => String(n || "").trim().toLowerCase() === target)) return true;
+  }
+  return false;
+}
+
+/** 声明了该模型名的**启用中**提供商 id 列表。
+ *  自带 `slug/` 前缀的请求不走这里——那是直达语义，不需要候选集合。
+ *  仅供「模型目录 · 渠道覆盖」/「渠道优先级 · 模型级覆盖」显式点名时把提供商纳入候选：
+ *  默认裸名仍保持「内置优先、歧义不猜」（见 findUniqueByBareModel）。 */
+function ownersOf(model) {
+  const name = String(model || "").trim();
+  if (!name || name.includes("/")) return [];
+  return store.listProviders()
+    .filter((p) => p.enabled && providerDeclares(p, name))
+    .map((p) => p.id);
+}
+
 // ===== 连通性探测 =====
 
 /** 用一把 Key 发一次真实最小请求。Key 有两种来源：
@@ -440,6 +468,8 @@ module.exports = {
   normalizeModels,
   parseModelRef,
   findUniqueByBareModel,
+  ownersOf,
+  providerDeclares,
   list,
   create,
   update,
