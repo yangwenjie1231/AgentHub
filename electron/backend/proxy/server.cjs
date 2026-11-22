@@ -115,6 +115,11 @@ function resolveChannel(key, model, settings) {
     const ov = (settings.modelOverrides || {})[model];
     if (ov && owners.includes(ov)) return { channel: ov };
     if (settings.routeStrategy === "fixed" && owners.includes(settings.fixedChannel)) return { channel: settings.fixedChannel };
+    // 显式渠道优先级表：配了就在多源重叠时按表取主渠道（未列出的渠道仍进备选队列）；
+    // 没配时走原打分/成本档（pickByOrder），行为不变
+    if (channelPriorityOf(model, settings).length) {
+      return { channel: sortChannelsForModel(owners, model, settings, routeOrderOf(key, settings))[0] };
+    }
     return { channel: pickByOrder(routeOrderOf(key, settings), owners, tierGroups()) };
   }
   // 模型不在任何目录：auto 且固定渠道策略时放行指定渠道（透传试错），否则 400 给可用模型提示。
@@ -332,6 +337,80 @@ function pickByOrder(order, candidates, groups) {
   return [...candidates].sort(cmpByOrder(order, groups))[0];
 }
 
+// ===== 别名优先级链（proxy.modelAliases）=====
+/**
+ * 别名目标归一化：兼容旧写法（单个字符串）与新写法（有序目标数组）。
+ * 逐项剔除空串、非字符串、与请求名相同的自映射（那是空操作，留着只会白耗一次上游尝试预算）
+ * 以及大小写重复项；返回顺序即优先级顺序。
+ */
+function aliasTargetsOf(settings, requestedModel) {
+  const raw = (settings.modelAliases || {})[requestedModel];
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+  const seen = new Set([String(requestedModel || "").toLowerCase()]);
+  const out = [];
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const id = item.trim();
+    if (!id || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    out.push(id);
+  }
+  return out;
+}
+
+// ===== 显式渠道优先级（proxy.channelPriority / proxy.modelChannelPriority）=====
+/**
+ * 该模型的渠道优先级表：模型级覆盖优先于全局默认；都没配返回空数组
+ * （空数组 = 完全沿用原打分/成本档排序，不引入新行为）。
+ * 模型级 key 先精确匹配再大小写不敏感，与 disabledModels 的比较口径一致。
+ */
+function channelPriorityOf(model, settings) {
+  const map = settings.modelChannelPriority || {};
+  let list = map[model];
+  if (!Array.isArray(list)) {
+    const lower = String(model || "").toLowerCase();
+    for (const [k, v] of Object.entries(map)) {
+      if (k.toLowerCase() === lower && Array.isArray(v)) { list = v; break; }
+    }
+  }
+  if (!Array.isArray(list) || !list.length) list = settings.channelPriority;
+  return (Array.isArray(list) ? list : [])
+    .map((s) => String(s || "").trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** 显式优先级位次：不在表内的渠道统一排最后（彼此同档，交给原比较器决定） */
+function priorityRank(prio, channel) {
+  const i = prio.indexOf(String(channel || "").toLowerCase());
+  return i < 0 ? prio.length : i;
+}
+
+/**
+ * 候选渠道排序：可用性（issue #86，永远第一键）→ 显式优先级位次 → 生效档比较器。
+ * 没配优先级表时**直接返回原比较器结果**（逐字节等价于旧行为，不引入新状态）。
+ * @param {boolean} [usableFirst] 是否把「此刻真能出请求」当第一键；请求路径要，展示/选择可不要
+ */
+function sortChannelsForModel(list, model, settings, order, usableFirst) {
+  const prio = channelPriorityOf(model, settings);
+  if (!prio.length) return [...list].sort(cmpByOrder(order, tierGroups()));
+  const memo = new Map();
+  const usableOf = (ch) => {
+    if (!memo.has(ch)) memo.set(ch, routeUsable(ch, settings));
+    return memo.get(ch);
+  };
+  const cmp = cmpByOrder(order, tierGroups(), memo);
+  return [...list].sort((a, b) => {
+    if (usableFirst !== false) {
+      const ua = usableOf(a);
+      const ub = usableOf(b);
+      if (ua !== ub) return ua ? -1 : 1;
+    }
+    const ra = priorityRank(prio, a);
+    const rb = priorityRank(prio, b);
+    return ra - rb || cmp(a, b);
+  });
+}
+
 /** 单账号尝试：401 就地刷新凭证、同渠道重试一次（WB 实证，Trae 同理）。
  *  刷新走 single-flight（并发 401 共享同一次刷新，防 refreshToken 轮换互相践踏）；
  *  刷新失败不立即判废——连续 3 次才 relogin（同语义），中间短冷却重试 */
@@ -349,6 +428,15 @@ async function attemptChat(channel, acc, model, body, emit, meta) {
     return await send(secrets);
   } catch (e) {
     if (e && e.status === 401) {
+      // 渠道级分类说是「账号前置门槛」（魔搭未绑云/未实名）时，**不要走刷新链路**：
+      // 令牌是好的，刷新只会白转一圈 refresh_token（魔搭的 refresh 是一次性轮换，白白消耗），
+      // 而且刷完重发仍是同一条门槛。打个标记让分类层认得（它已把 status 改写成 502）。
+      if (typeof adapter.classifyError === "function") {
+        const gate = adapter.classifyError(e);
+        if (gate && gate.kind === "account_gate") {
+          throw Object.assign(e, { accountGate: true, status: gate.status, message: gate.message });
+        }
+      }
       const r = await adapters.refreshTokenLocked(channel, acc, secrets).catch(() => ({ ok: false }));
       if (r.ok) {
         // noPersist 渠道（AutoClaw）：刷新结果只进适配器进程缓存，
@@ -408,7 +496,23 @@ function classifyUpstream(e, planLimit, channel, model, settings) {
     if (ad && typeof ad.classifyError === "function") {
       const r = ad.classifyError(e);
       // 渠道级分类结果补上「是哪个渠道 / 当前 settings」：applyCool 的 11140 分支要用它记连坐波次
-      if (r) return { ...r, channel, settings };
+      if (r) {
+        // 渠道级分类可以改写「给用户看」的文案（如魔搭的绑云/实名门槛）：上游原始报文里的
+        // 「HTTP 401」会被客户端按文本判成鉴权失败，显示成「API 密钥无效」，把用户送去查 Key。
+        // 原始报文仍在 e.body 里，applyCool 的留档取的是 body，取证不受影响。
+        // 状态码同理：渠道说这一档该回 502，就把 e.status 一并改掉，否则最后收尾仍按
+        // `lastErr.status`（401）出线——server.cjs 末尾还有一道 `st === 401 ? 502` 的兜底，
+        // 但那条只兜 401，403 会原样透给客户端。
+        if (r.message) e.message = r.message;
+        if (r.status) e.status = r.status;
+        // 渠道级把 402 类判成 credit（账号级积分耗尽）时，仍要按 #157 的「模型是否确认收费」
+        // 分流：收费模型只摘这个模型、免费模型继续可用；否则整号封到次日 04:00 会连坐免费模型
+        //（小浣熊的 insufficient_points 就走这条路：目录倍率 0.25 > 0 → credit_model）。
+        if (r.kind === "credit" && channel && modelConfirmedPaidLazy(channel, model)) {
+          return { ...r, kind: "credit_model", channel, settings };
+        }
+        return { ...r, channel, settings };
+      }
     }
   }
   if (planLimit || (e && e.status === 402)) {
@@ -577,7 +681,9 @@ function upstreamRef(e) {
 }
 
 /** 可触发渠道降级的错误类别：上游/余额/限流/凭证类。400 参数 / 11101 参数 / 11115 超长 /
- *  4001 模型配置类不降级——换渠道也救不了，罚渠道是冤枉 */
+ *  4001 模型配置类不降级——换渠道也救不了，罚渠道是冤枉。
+ *  ⚠ account_gate（魔搭未绑云/未实名）**刻意不在此列**：门槛是账号级的，同渠道其它已就绪的号
+ *  照常能推理；把整渠道降级会让「用户刚绑好云」也要白等一轮退避，而账号级 10 分钟冷却已足够。 */
 const DEGRADABLE = new Set(["credit", "rate", "server", "relogin", "model_rate", "model_blocked", "not_found"]);
 
 // ===== 渠道健康状态机：normal → degraded（降级，流量走备选）→ 半开（到期重获资格）→ 正常/再降级 =====
@@ -693,6 +799,12 @@ function applyCool(accId, model, cls, message, raw) {
       return;
     case "model_blocked":
       pool.coolAccountModel(accId, model, 6 * 3600000, message, { backoff: true, baseMs: 6 * 3600000, capMs: 24 * 3600000 }); // 11102：6h 起指数封顶 24h
+      return;
+    case "account_gate":
+      // 账号侧前置门槛（魔搭未绑云 / 未实名）：账号本身没坏，凭证也有效，但**这个号**在用户
+      // 去上游完成绑定/实名之前一定调不通。冷却 10 分钟（自动复活，用户改完不必手动解冷却），
+      // 期间号池换用同渠道其它已就绪的号；错误气泡保留可操作链接，否则界面只剩一句英文原文。
+      pool.coolAccountMs(accId, Date.now() + 10 * 60000, message || "账号未满足上游前置条件");
       return;
     case "credit_model":
       // 402 但该模型确认收费：只摘掉「这个模型」，免费模型仍可用（issue #157）
@@ -865,34 +977,48 @@ async function handleChat(req, res, settings, surface, convNotes) {
   // 写成「上游并发已满」把责任推给上游——issue #106 的全部症状即来源于此，已改为按渠道计数
   const maxConc = Number(settings.concurrency) > 0 ? Math.floor(Number(settings.concurrency)) : 8;
 
-  // ===== Dispatch：Key → 渠道（别名解析 → 模型禁用 → 回退链） =====
+  // ===== Dispatch：Key → 渠道（别名优先级链 → 模型禁用 → 回退链） =====
   const requestedModel = String(body.model);
-  // 自定义模型映射（别名）：请求的模型名先过别名表得实际模型，路由/转发都用实际模型；
-  // 客户端响应的 model 字段保持请求值（契约不变），记账备注标 alias→actual
-  const aliased = (settings.modelAliases || {})[requestedModel];
-  const actualModel = aliased && aliased !== requestedModel ? String(aliased) : requestedModel;
+  // 自定义模型映射（别名）：别名可配成**有序目标列表**，逐个尝试（单个字符串 = 旧写法，行为不变）。
+  // 每个目标的渠道候选仍由 modelOwners 全量给出——**不会**因映射收窄成单渠道，其内部顺序由
+  // 「渠道优先级表」→ 原打分/成本档决定。客户端响应的 model 字段保持请求值（契约不变），
+  // 记账备注标 alias→实际命中的目标模型
+  const aliasTargets = aliasTargetsOf(settings, requestedModel);
+  const aliasChain = aliasTargets.length ? aliasTargets : [requestedModel];
+  const actualModel = aliasChain[0]; // 主目标（兼容口径：错误文案与 per-model 回退沿用链首）
   // 禁用判定与 /v1/models 出口同口径（大小写不敏感）：出口过滤用 toLowerCase，
-  // 入口若用大小写敏感的 includes，目录页登记小写名、客户端用变体大小写请求时会绕过入口直通上游
+  // 入口若用大小写敏感的 includes，目录页登记小写名、客户端用变体大小写请求时会绕过入口直通上游。
+  // 别名链里被禁用的目标直接跳过（切过去也是 400，白费一跳），全链都被禁用才报 400。
   const disabledSet = new Set((settings.disabledModels || []).map((s) => String(s).toLowerCase()));
-  if (disabledSet.has(actualModel.toLowerCase())) {
+  const enabledChain = aliasChain.filter((m) => !disabledSet.has(m.toLowerCase()));
+  if (!enabledChain.length) {
     record({ status: 400, error: "model disabled" });
     return sink.endErr(400, `模型 "${actualModel}" 已被禁用（模型目录页可恢复）`, "invalid_request_error", "model_disabled");
   }
-  // 模型回退链（多模型自动切换）：请求模型 → 回退模型（单跳防循环）。
+  // 模型回退链（多模型自动切换）：别名链（按优先级）→ 回退模型（单跳防循环）。
   // 触发时机：① 模型不在任何渠道目录（unknown）；② 渠道号池全部不可用（耗尽/冷却）。
   // per-model 覆盖（旧配置兼容）优先，否则用全局统一回退模型（autoFallbackEnabled !== false 且已配置）。
   // 上游用实际命中模型转发，客户端响应的 model 字段保持请求值（契约不变）
-  const modelChain = [actualModel];
+  const modelChain = [...enabledChain];
   const perModel = (settings.modelFallback || {})[actualModel];
   const globalFb = settings.autoFallbackEnabled === false ? "" : String(settings.fallbackModel || "");
   const fallback = perModel || globalFb;
-  // 回退模型自身被禁用时不入链（切过去也是 400，白费一跳），口径同上（大小写不敏感）
-  if (fallback && fallback !== actualModel && fallback !== requestedModel && !disabledSet.has(fallback.toLowerCase())) {
+  // 回退模型被禁用 / 已在链上 / 就是请求名时不入链（切过去也是 400 或空转），口径同上（大小写不敏感）
+  if (
+    fallback &&
+    !modelChain.some((m) => m.toLowerCase() === fallback.toLowerCase()) &&
+    fallback.toLowerCase() !== requestedModel.toLowerCase() &&
+    !disabledSet.has(fallback.toLowerCase())
+  ) {
     modelChain.push(fallback);
   }
 
-  const resolvedMain = resolveChannel(key, actualModel, settings);
-  if (!resolvedMain.channel && !fallback) {
+  // 链上每个模型都必须真能命中渠道才继续；**全链**都不可路由才提前给可操作文案（issue #90/#117）。
+  // 不能只检查链首：别名链的第一个目标下架、第二个仍可用时，链首 400 会把可用目标挡在门外。
+  const resolvedMain = resolveChannel(key, modelChain[0], settings);
+  const anyResolvable = !!resolvedMain.channel ||
+    modelChain.slice(1).some((m) => !!resolveChannel(key, m, settings).channel);
+  if (!anyResolvable) {
     const hint = adapters.listableModels(settings).map((m) => m.id).join(", ");
     // 文案区分「渠道被上游启闭关闭」与「模型真不存在」（issue #90）：
     // 前者在合并目录里查得到、只是所有归属渠道都被关/空池，给出可操作指引
@@ -1065,21 +1191,24 @@ async function handleChat(req, res, settings, surface, convNotes) {
         continue; // 未知模型 → 尝试回退模型
       }
       usedModel = chainModel;
-      if (chainModel !== actualModel) {
-        // 明示模型回退（issue #90）：非流式用响应头；流式头已冲刷，改发 SSE 注释帧
-        //（冒号开头，客户端按规范忽略，抓包/代理可见），不再完全静默
-        try { res.setHeader("x-agenthub-fallback", `${actualModel} -> ${chainModel}`); } catch { /* 头已发出时忽略 */ }
-        sink.comment(`fallback ${actualModel} -> ${chainModel}`);
+      if (chainModel !== requestedModel) {
+        // 明示「模型被切换」（issue #90 的可观测性）：别名链的后续目标与全局回退都算，但标签要能分辨。
+        // 非流式用响应头；流式头已冲刷，改发 SSE 注释帧（冒号开头，客户端按规范忽略，抓包/代理可见）
+        const why = aliasChain.includes(chainModel) ? "alias" : "fallback";
+        try { res.setHeader("x-agenthub-fallback", `${why} ${requestedModel} -> ${chainModel}`); } catch { /* 头已发出时忽略 */ }
+        sink.comment(`${why} ${requestedModel} -> ${chainModel}`);
       }
       // ===== 渠道候选队列（跨渠道故障转移）：主渠道尊重全部现有路由语义（单源强制 /
       // key.route / per-model 覆盖 / fixed / 生效档排序），备选 = 拥有该模型的其余渠道按
       // 生效档排序（score=综合分降序 / cost-first=成本档升序组内按分）。主渠道降级或耗尽时
       // 请求内直接跳备选（客户端无感），全部候选走完才报错。单渠道模型无备选可跳
-      //（模型目录的物理边界，靠回退模型兜底）
+      //（模型目录的物理边界，靠回退模型兜底）。
+      // 备选渠道的先后按渠道优先级表（主渠道已在 resolveChannel 里按同一张表选过；
+      // key.route / modelOverrides / fixed 这类显式钉死仍优先）。可用性仍是第一键，issue #86
       const owners = adapters.modelOwners(chainModel, settings).filter((c) => c !== resolved.channel);
-      owners.sort(cmpByOrder(routeOrderOf(key, settings), tierGroups()));
+      const orderedOwners = sortChannelsForModel(owners, chainModel, settings, routeOrderOf(key, settings));
       // Key 白名单过滤：allowedChannels 非空时，候选队列只留白名单内的渠道（主渠道 + 备选一起过）
-      let queue = [resolved.channel, ...owners];
+      let queue = [resolved.channel, ...orderedOwners];
       if (keyAllowedChannels.length) {
         queue = queue.filter((c) => keyAllowedChannels.includes(String(c).toLowerCase()));
         if (!queue.length) {
@@ -1490,12 +1619,14 @@ async function handleChat(req, res, settings, surface, convNotes) {
           store.updateAccount(usageRow.accountId, { credits: Math.max(0, cur.credits - creditUsed), creditsAt: Date.now() });
         }
       }
-      // 记账轨迹：别名 / 跨渠道 failover / 模型回退 / 反向映射可同时发生，改为拼接而非互斥三目
+      // 记账轨迹：别名 / 跨渠道 failover / 模型回退 / 反向映射可同时发生，改为拼接而非互斥三目。
+      // 别名链里的任一目标命中都记 alias→（而不是把链上第 2 个目标误记成 fallback）
       const errParts = [];
-      if (actualModel !== requestedModel) errParts.push("alias→" + actualModel);
+      if (usedModel !== requestedModel) {
+        errParts.push((aliasChain.includes(usedModel) ? "alias→" : "fallback→") + usedModel);
+      }
       if (failoverFrom) errParts.push(`failover:${failoverFrom}→${usageRow.channel}`);
-      if (usedModel !== actualModel) errParts.push("fallback→" + usedModel);
-      else if ((usedForwardModel || usedTargetModel) !== actualModel) errParts.push("rev→" + (usedForwardModel || usedTargetModel));
+      if ((usedForwardModel || usedTargetModel) !== usedModel) errParts.push("rev→" + (usedForwardModel || usedTargetModel));
       // 已出线但流中报过错（截断 / 上游业务错误）：客户端拿到的是半截内容，必须在明细里留痕，
       // 否则这一行是一条看不出任何问题的绿 200（issue #107 正是被读成「上游只回 1 token」）
       if (streamErr) errParts.push(`notice:truncated:${String(streamErr.message || "流中错误").slice(0, 120)}`);
@@ -1815,6 +1946,8 @@ function status() {
 module.exports = { start, stop, stopAsync, drainAndStop, status, channelHealthSnapshot, classifyUpstream,
   // 成本感知路由纯函数（tools/proxy-cost-route-selftest.cjs / proxy-empty-pool-route-selftest.cjs 行为断言用）
   channelScore, costFirstScore, tierGroups, cmpByOrder, routeOrderOf, pickByOrder, routeUsable,
+  // 别名优先级链与显式渠道优先级（tools/proxy-alias-priority-selftest.cjs 行为断言用）
+  aliasTargetsOf, channelPriorityOf, priorityRank, sortChannelsForModel, resolveChannel,
   // 故障转移规模纯函数（tools/proxy-failover-selftest.cjs 边界断言用）
   normalizeChannelFailoverMax, perModelUpstreamBudget,
   // 候选队列耗尽文案（scripts/test-concurrency-message.cjs 行为断言用）

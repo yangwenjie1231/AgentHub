@@ -15,7 +15,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import * as api from "../../api/ipc";
-import type { ProxyChannelView, ProxyAccount, ProxyChannelId, ProxyPoolStrategy, ProxyCostTier, ProxyScanCandidate, ProxyCheckinRow, ZcodeDeviceRow } from "../../types";
+import type { ProxyChannelView, ProxyAccount, ProxyPoolStrategy, ProxyCostTier, ProxyScanCandidate, ProxyCheckinRow, ZcodeDeviceRow } from "../../types";
 import { useAppStore } from "../../stores/app";
 import { fmtInt, fmtK, fmtDate, fmtAgo, fmtCredits, ACCOUNT_STATUS, SOURCE_NAMES, channelName, fmtBalance, fmtPkgTotal, fmtPkgUsed, pkgFallbackName, balanceUnit, isQoderChannel, isClineChannel, costTierName, checkinLabels, todayStr } from "./format";
 // 顶部渠道切换（收起态方块）与「上游启闭」弹窗共用同一份渠道图标映射
@@ -84,7 +84,7 @@ function toast(text: string, kind: "info" | "err" = "info") {
   }, 4200);
 }
 // 渠道主按钮：顶部三个大按钮切换，下方整块区域只显示当前渠道号池
-const activeChannel = ref<ProxyChannelId>("trae");
+const activeChannel = ref<string>("trae");
 /** 顶部渠道切换的形态：true = 收起成一行方块（页面默认形态），false = 展开成全部卡片。
  *  两种形态切换的是同一份 pool，选中渠道共用 activeChannel，下方列表不受形态影响 */
 const switcherCollapsed = ref(true);
@@ -103,7 +103,7 @@ let offEvent: (() => void) | undefined;
 // 签到状态区：结果按渠道各自记忆，切渠道互不串扰；跑完弹弹窗展示「发起签到那个渠道」的结果
 const checkinBusy = ref(false);
 const checkinOpen = ref(false);
-const checkinShownChannel = ref<ProxyChannelId>("trae");
+const checkinShownChannel = ref<string>("trae");
 const checkinByChannel = ref<Record<string, ProxyCheckinRow[]>>({});
 const shownCheckin = computed(() => checkinByChannel.value[checkinShownChannel.value] || []);
 const shownCheckinName = computed(
@@ -118,14 +118,14 @@ const shownCheckinStats = computed(() => {
     fail: rows.filter((r) => !r.ok).length,
   };
 });
-function putCheckin(channel: ProxyChannelId, rows: ProxyCheckinRow[]) {
+function putCheckin(channel: string, rows: ProxyCheckinRow[]) {
   checkinByChannel.value = { ...checkinByChannel.value, [channel]: rows };
 }
 
 // 添加账号弹窗（五方式：oauth 官方登录 / sms 手机验证码（仅 AutoClaw 国内版）/ local 从本机软件导入 / file 从 JSON-ZIP 文件 / paste 粘贴 JSON）
 type AddMethod = "oauth" | "sms" | "local" | "file" | "paste";
 const addOpen = ref(false);
-const addChannel = ref<ProxyChannelId>("trae");
+const addChannel = ref<string>("trae");
 const addMethod = ref<AddMethod>("oauth");
 const pasteJson = ref("");
 const pasteMsg = ref("");
@@ -171,14 +171,14 @@ let smsTimer: ReturnType<typeof setTimeout> | undefined;
 // 保留该数组作为"渠道感知可用性"的机制位：将来某渠道若确实无 OAuth，把 id 加进来即可。
 // CatPaw（美团）：上游没有开放授权页流程，凭据是**桌面端会话 Cookie 值**——
 // 只能「从本机客户端导入登录态」或「粘贴 JSON」，故屏蔽 OAuth 页签。
-const NO_OAUTH_CHANNELS: ProxyChannelId[] = ["catpaw"];
+const NO_OAUTH_CHANNELS: string[] = ["catpaw"];
 // 仅手机验证码登录的渠道：AutoClaw 国内版与 Loomy —— 两家上游都没有网页授权码那套，
 // 官方客户端唯一的自助入口就是手机号 + 验证码，故把 OAuth 页签换成「手机验证码」
-const SMS_ONLY_CHANNELS: ProxyChannelId[] = ["autoclaw", "loomy"];
+const SMS_ONLY_CHANNELS: string[] = ["autoclaw", "loomy"];
 // 无签到 / 奖励活动的渠道：适配器如实回报「不适用」（checkinStatus → unavailable），
 // 前端不渲染签到与自动签到入口——点了一次「一键签到」只得到一条无意义结果，徒增困惑。
 // 与 NO_OAUTH_CHANNELS 同一分工：渠道能力的展示层开关，判定口径在各自适配器
-const NO_CHECKIN_CHANNELS: ProxyChannelId[] = ["catpaw", "cline_free", "cline_pass", "accio", "accio_cn"];
+const NO_CHECKIN_CHANNELS: string[] = ["catpaw", "cline_free", "cline_pass", "accio", "accio_cn"];
 /** 手机验证码登录的渠道档案：端点、手机号规则与「发码返回的中间态」两家都不同
  *  （AutoClaw 绑 device_id、Loomy 绑 msgid），登录时必须原样带回 */
 type SmsProfile = {
@@ -187,7 +187,7 @@ type SmsProfile = {
   ticketKey: "deviceId" | "msgid";
   phoneRe: RegExp;
 };
-const SMS_PROFILES: Partial<Record<ProxyChannelId, SmsProfile>> = {
+const SMS_PROFILES: Partial<Record<string, SmsProfile>> = {
   autoclaw: {
     send: (phone) => api.proxyAutoclawSmsSend("autoclaw", phone),
     login: (phone, code, ticket) => api.proxyAutoclawSmsLogin("autoclaw", phone, code, ticket),
@@ -201,7 +201,7 @@ const SMS_PROFILES: Partial<Record<ProxyChannelId, SmsProfile>> = {
     phoneRe: /^1[3-9]\d{9}$/,
   },
 };
-function addTabAllowed(key: AddMethod, channel: ProxyChannelId = activeChannel.value): boolean {
+function addTabAllowed(key: AddMethod, channel: string = activeChannel.value): boolean {
   // 容器形态：服务端 deny 的入口直接隐藏，避免用户点了才看到错误文案
   if (key === "oauth" && commandMode("proxy_oauth_begin") === "deny") return false;
   if (key === "file" && commandMode("proxy_account_import_file") === "deny") return false;
@@ -217,7 +217,7 @@ function addTabAllowed(key: AddMethod, channel: ProxyChannelId = activeChannel.v
 }
 
 /** 渠道允许的添加方式（分段控件与「打开弹窗时的默认页签」共用这一份口径） */
-function allowedMethods(channel: ProxyChannelId): AddMethod[] {
+function allowedMethods(channel: string): AddMethod[] {
   return (["oauth", "sms", "local", "file", "paste"] as AddMethod[]).filter((key) => addTabAllowed(key, channel));
 }
 
@@ -414,7 +414,7 @@ const COST_TIERS: { value: ProxyCostTier; label: string }[] = [
 
 // ===== 调度策略小弹窗：策略 / 成本档两个下拉收进弹窗（工具栏只留入口按钮），改动即时生效 =====
 const strategyOpen = ref(false);
-const strategyChannel = ref<ProxyChannelId>("trae");
+const strategyChannel = ref<string>("trae");
 const shownStrategyChannel = computed(() => pool.value.find((c) => c.id === strategyChannel.value) || null);
 
 function openStrategy(ch: ProxyChannelView) {
@@ -453,10 +453,10 @@ async function checkZcodeReward() {
 async function refresh() {
   if (!pool.value.length) loading.value = true;
   try {
-    pool.value = await api.proxyPool();
+    pool.value = await api.proxyPoolProviders();
     // 渠道启闭：当前渠道被关闭时回落第一个启用渠道（上游启闭后号池页立即跟随）
     if (pool.value.length && !pool.value.some((c) => c.id === activeChannel.value)) {
-      activeChannel.value = pool.value[0].id as ProxyChannelId;
+      activeChannel.value = pool.value[0].id;
     }
     ideStatus.value = await api.proxyIdeStatus().catch(() => null);
     void checkZcodeReward();
@@ -470,6 +470,9 @@ async function refresh() {
 /** 右上角刷新按钮：只刷当前渠道（不是全量），结果走 Toast 提示 */
 async function refreshCurrentChannel() {
   if (refreshingChannel.value) return;
+  // 自建提供商没有统一的余额查询接口：按钮已隐藏，这里再挡一道（事件/快捷键也可能触发）
+  const cur = pool.value.find((c) => c.id === activeChannel.value);
+  if (cur && isProvider(cur)) return;
   const channel = activeChannel.value; // 期间可能切渠道，消息与结果都归属发起时的渠道
   refreshingChannel.value = true;
   try {
@@ -941,6 +944,9 @@ function ideTitle(acc: ProxyAccount) {
 }
 
 async function refreshOne(acc: ProxyAccount) {
+  // 自建提供商的 Key 没有额度可查：行内「刷新」已隐藏，这里再挡一道
+  const ch = pool.value.find((c) => c.id === acc.channel);
+  if (ch && isProvider(ch)) return;
   refreshingId.value = acc.id;
   try {
     await api.proxyAccountRefresh(acc.id);
@@ -953,6 +959,8 @@ async function refreshOne(acc: ProxyAccount) {
 }
 
 async function setStrategy(ch: ProxyChannelView, strategy: ProxyPoolStrategy) {
+  // 提供商只能轮转（UI 已置灰；此处兜一道，防止旧快照 / 快捷操作写进 expire_first）
+  if (isProvider(ch)) strategy = "round_robin";
   try {
     await api.proxyPoolStrategy(ch.id, strategy);
     await refresh();
@@ -1072,6 +1080,8 @@ async function doDelete() {
 // ===== 添加账号 =====
 
 function openAdd(ch: ProxyChannelView) {
+  // 自建提供商没有 OAuth / 本机登录态可扫，唯一的「加号」入口是追加一把上游 API Key
+  if (isProvider(ch)) { openProviderKey(ch); return; }
   addChannel.value = ch.id;
   // 默认落该渠道**第一个可用**方式：无 OAuth 的渠道（CatPaw）落「从本机软件导入」，
   // AutoClaw 国内版落「手机验证码」。写死 "oauth" 会让弹窗停在一个已被隐藏的页签上
@@ -1095,6 +1105,48 @@ function openAdd(ch: ProxyChannelView) {
   scanErr.value = false;
   addOpen.value = true;
   loadScan(); // 打开即扫描本机，切到「从本机软件导入」时结果已经在了
+}
+
+/** 自建提供商：Key 与内置渠道账号同一张 accounts 表（channel = 提供商 slug），池调度/冷却/用量统计
+ *  全部复用；但没有签到、额度查询、本机客户端切换这些渠道专属能力，界面按本函数隐藏对应入口 */
+function isProvider(ch: ProxyChannelView): boolean {
+  return !!ch.kind && ch.kind !== "builtin";
+}
+
+// ===== 自建提供商：添加 API Key（与「添加账号」并列的入口）=====
+const providerKeyOpen = ref(false);
+const providerKeyChannel = ref<ProxyChannelView | null>(null);
+const providerKeyName = ref("");
+const providerKeyValue = ref("");
+const providerKeyBusy = ref(false);
+const providerKeyErr = ref("");
+
+function openProviderKey(ch: ProxyChannelView) {
+  providerKeyChannel.value = ch;
+  providerKeyName.value = "";
+  providerKeyValue.value = "";
+  providerKeyErr.value = "";
+  providerKeyOpen.value = true;
+}
+
+async function submitProviderKey() {
+  const ch = providerKeyChannel.value;
+  if (!ch || providerKeyBusy.value) return;
+  const key = providerKeyValue.value.trim();
+  if (!key) { providerKeyErr.value = "API Key 不能为空"; return; }
+  providerKeyBusy.value = true;
+  providerKeyErr.value = "";
+  try {
+    const r = await api.proxyProviderAddKey(ch.id, key, providerKeyName.value.trim());
+    if (r && r.ok === false) { providerKeyErr.value = r.message || "添加失败"; return; }
+    providerKeyOpen.value = false;
+    await refresh();
+    toast(`已添加 1 把 Key 到「${ch.display}」`, "info");
+  } catch (e) {
+    providerKeyErr.value = String((e as Error).message || e);
+  } finally {
+    providerKeyBusy.value = false;
+  }
 }
 
 /** 关弹窗：正在等待 OAuth 回调时一并取消，不留后台悬挂的授权流程 */
@@ -1572,7 +1624,7 @@ onMounted(() => {
       oauthUserCode.value = "";
       // 无签到活动的渠道（Cline 双池 / CatPaw）登录成功后不该提示「已自动签到」：
       // 优先用事件回传的 channel（异步回流期间用户可能已切换渠道），缺失时退回当前弹窗渠道
-      const noCheckin = NO_CHECKIN_CHANNELS.includes((p.channel || addChannel.value) as ProxyChannelId);
+      const noCheckin = NO_CHECKIN_CHANNELS.includes(p.channel || addChannel.value);
       oauthMsg.value = p.ok ? `登录成功，已加入号池${noCheckin ? "" : "（已自动签到）"}` : `登录失败：${p.message || ""}`;
       if (p.ok) {
         addOpen.value = false;
@@ -1662,8 +1714,9 @@ onUnmounted(() => {
         <div class="card-title">
           {{ ch.display }}
           <span class="tag" :class="ch.summary.onlineCount > 0 ? 'tag-ok' : 'tag-dim'">
-            {{ ch.summary.accountCount ? `${ch.summary.onlineCount}/${ch.summary.accountCount} 可用` : "空号池" }}
+            {{ ch.summary.accountCount ? `${ch.summary.onlineCount}/${ch.summary.accountCount} 可用` : (isProvider(ch) ? "暂无 Key" : "空号池") }}
           </span>
+          <span v-if="isProvider(ch)" class="tag tag-dim mono" :title="`上游 ${ch.baseUrl || ch.domain || ''}`">自建提供商</span>
           <span v-if="ch.health && ch.health.until > now" class="tag tag-err" :title="ch.health.reason || '渠道降级，流量已走其他渠道'">
             降级中 · {{ channelCoolLeft(ch) }}后回切
           </span>
@@ -1675,7 +1728,7 @@ onUnmounted(() => {
             <el-tooltip content="渠道账号调度策略与成本档位" placement="top">
               <button class="btn btn-sm" @click="openStrategy(ch)">调度策略</button>
             </el-tooltip>
-            <button class="btn btn-sm" @click="openAdd(ch)">添加账号</button>
+            <button class="btn btn-sm" @click="openAdd(ch)">{{ isProvider(ch) ? "添加 Key" : "添加账号" }}</button>
             <!-- 多选后出现的批量操作：导出凭据（明文，二次确认）与批量删除（二次确认） -->
             <template v-if="selectedCount">
               <el-tooltip content="把选中账号导出为 JSON 文件（含明文 token/refreshToken，可直接用于其他软件）" placement="top">
@@ -1709,7 +1762,7 @@ onUnmounted(() => {
                 @click="runCheckinChannel"
               >{{ checkinBusy ? "领取中…" : channelCheckinDone(ch) ? labelsOf(ch.id).done : labelsOf(ch.id).run }}</button>
             </el-tooltip>
-            <el-tooltip v-else-if="ch.id !== 'zcode' && !NO_CHECKIN_CHANNELS.includes(ch.id)" :content="checkinToolbarTitle(ch)" placement="top">
+            <el-tooltip v-else-if="!isProvider(ch) && ch.id !== 'zcode' && !NO_CHECKIN_CHANNELS.includes(ch.id)" :content="checkinToolbarTitle(ch)" placement="top">
               <button
                 class="btn btn-sm"
                 :class="{ 'btn-checkin-done': !checkinBusy && channelCheckinDone(ch) }"
@@ -1724,7 +1777,7 @@ onUnmounted(() => {
               <button class="btn btn-sm" :disabled="welfareBusy" @click="previewWelfare">{{ welfareBusy ? "查询中…" : "查看可领" }}</button>
             </el-tooltip>
             <!-- 自动签到设置（按渠道：每天几点自动执行 + 抖动分钟；开启后按钮点亮） -->
-            <el-tooltip v-if="!NO_CHECKIN_CHANNELS.includes(ch.id)" :content="`${labelsOf(ch.id).auto}设置：自定义每天执行时间与抖动`" placement="top">
+            <el-tooltip v-if="!isProvider(ch) && !NO_CHECKIN_CHANNELS.includes(ch.id)" :content="`${labelsOf(ch.id).auto}设置：自定义每天执行时间与抖动`" placement="top">
               <button
                 class="btn btn-sm"
                 :class="{ 'btn-auto-on': ch.checkinAuto?.enabled }"
@@ -1754,7 +1807,7 @@ onUnmounted(() => {
                 @click="zcodeRollback"
               >切号回滚</button>
             </el-tooltip>
-            <button class="btn btn-sm btn-primary" :disabled="refreshingChannel" @click="refreshCurrentChannel">
+            <button v-if="!isProvider(ch)" class="btn btn-sm btn-primary" :disabled="refreshingChannel" @click="refreshCurrentChannel">
               {{ refreshingChannel ? "刷新中…" : "刷新" }}
             </button>
           </span>
@@ -1769,17 +1822,17 @@ onUnmounted(() => {
                 :disabled="ch.id !== 'zcode' && !isQoderChannel(ch.id)"
                 placement="top"
               >
-                <b>{{ fmtBalance(ch.summary.totalCredits, ch.id) }}</b>
+                <b>{{ isProvider(ch) ? "—" : fmtBalance(ch.summary.totalCredits, ch.id) }}</b>
               </el-tooltip>
-              <!-- 单位一直显示：积分 / Tokens / Credits（按渠道口径，只给数字看不出量纲） -->
-              <em class="agg-unit">{{ balanceUnit(ch.id) }}</em>
+              <!-- 单位一直显示：积分 / Tokens / Credits（按渠道口径，只给数字看不出量纲）；提供商无额度口径 -->
+              <em v-if="!isProvider(ch)" class="agg-unit">{{ balanceUnit(ch.id) }}</em>
             </div>
           </div>
           <div class="agg-item"><span>账号数</span><b>{{ ch.summary.accountCount }}</b></div>
           <div class="agg-item"><span>可用</span><b>{{ ch.summary.onlineCount }}</b></div>
-          <div class="agg-item"><span>最早到期</span><b>{{ ch.summary.earliestExpire ? fmtDate(ch.summary.earliestExpire) : "-" }}</b></div>
+          <div class="agg-item"><span>最早到期</span><b>{{ isProvider(ch) ? "—" : (ch.summary.earliestExpire ? fmtDate(ch.summary.earliestExpire) : "-") }}</b></div>
           <div class="agg-item"><span>今日消耗</span><b>{{ ch.summary.todayReq }} 次 · {{ fmtK(ch.summary.todayTokens) }}</b></div>
-          <div class="agg-item"><span>上次刷新</span><b>{{ fmtAgo(ch.summary.lastCreditsAt) }}</b></div>
+          <div class="agg-item"><span>上次刷新</span><b>{{ isProvider(ch) ? "—" : fmtAgo(ch.summary.lastCreditsAt) }}</b></div>
         </div>
         <!-- 账号明细表格：参考用量明细 table table-bare 标准 -->
         <div class="table-scroll" style="margin-top: 8px">
@@ -1817,7 +1870,8 @@ onUnmounted(() => {
               </template>
               <tr v-else-if="!ch.accounts.length">
                 <td colspan="7" style="text-align: center; color: var(--text-3); padding: 24px 0">
-                  号池为空 —— 点「添加账号」：OAuth 登录 / 从本机软件导入 / 文件导入 / 手动粘贴
+                  <template v-if="isProvider(ch)">还没有 API Key —— 点「添加 Key」粘贴上游密钥；同一提供商的多个 Key 会轮流使用，被限流的那把单独冷却</template>
+                  <template v-else>号池为空 —— 点「添加账号」：OAuth 登录 / 从本机软件导入 / 文件导入 / 手动粘贴</template>
                 </td>
               </tr>
               <template v-else>
@@ -1892,17 +1946,17 @@ onUnmounted(() => {
                   </td>
                   <td class="mono num">
                     <el-tooltip :content="acc.channel === 'zcode' && acc.credits > 0 ? `${fmtInt(acc.credits)} Tokens` : ''" :disabled="!(acc.channel === 'zcode' && acc.credits > 0)" placement="top">
-                      <span>{{ acc.hasToken ? (acc.credits === -1 ? "不限" : fmtBalance(acc.credits, acc.channel)) : "-" }}</span>
+                      <span>{{ isProvider(ch) ? "—" : acc.hasToken ? (acc.credits === -1 ? "不限" : fmtBalance(acc.credits, acc.channel)) : "-" }}</span>
                     </el-tooltip>
                   </td>
                   <td class="mono">{{ acc.expiresAt ? fmtDate(acc.expiresAt) : "-" }}</td>
                   <td class="mono num">{{ acc.todayReq }} 次 · {{ fmtK(acc.todayTokens) }}</td>
                   <td style="text-align: right">
-                    <button class="btn-link btn-sm" :disabled="refreshingId === acc.id" @click="refreshOne(acc)">
+                    <button v-if="!isProvider(ch)" class="btn-link btn-sm" :disabled="refreshingId === acc.id" @click="refreshOne(acc)">
                       {{ refreshingId === acc.id ? "刷新中…" : "刷新" }}
                     </button>
                     <el-tooltip
-                      v-if="acc.hasToken && acc.channel !== 'zcode' && !NO_CHECKIN_CHANNELS.includes(acc.channel)"
+                      v-if="!isProvider(ch) && acc.hasToken && acc.channel !== 'zcode' && !NO_CHECKIN_CHANNELS.includes(acc.channel)"
                       :content="checkinRowTitle(acc)"
                       placement="top"
                     >
@@ -1942,7 +1996,7 @@ onUnmounted(() => {
                         {{ ideSwitching === acc.id ? "处理中…" : "领取模式" }}
                       </button>
                     </el-tooltip>
-                    <el-tooltip :content="ideTitle(acc)" :disabled="!ideTitle(acc)" placement="top">
+                    <el-tooltip v-if="!isProvider(ch)" :content="ideTitle(acc)" :disabled="!ideTitle(acc)" placement="top">
                       <button
                         class="btn-link btn-sm"
                         :disabled="ideSwitching === acc.id || !ideSupported(acc)"
@@ -2038,6 +2092,33 @@ onUnmounted(() => {
       </div>
       </template>
     </div>
+
+    <!-- 自建提供商：添加 API Key（号池页入口；Key 与内置渠道账号同表，轮转/冷却共用） -->
+    <Teleport to="body">
+      <div v-if="providerKeyOpen" class="p-mask" @click.self="providerKeyOpen = false">
+        <div class="p-dlg glass" role="dialog" aria-modal="true" aria-label="添加 API Key">
+          <div class="p-title">
+            添加 API Key
+            <span class="tag tag-dim" style="margin-left: 6px">{{ providerKeyChannel?.display }}</span>
+          </div>
+          <div class="set-desc" style="margin-top: 6px">
+            上游地址：<span class="mono">{{ providerKeyChannel?.baseUrl || providerKeyChannel?.domain || "-" }}</span>。
+            Key 只保存在本机（DPAPI 加密），与其他账号一起在号池里轮转；失效时可在行内「停用」，不必删除。
+          </div>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px">
+            <input v-model="providerKeyName" class="input" style="width: 200px" placeholder="名称（选填）" />
+            <input v-model="providerKeyValue" class="input mono" style="width: 340px" placeholder="sk-...（上游 API Key）" />
+          </div>
+          <div v-if="providerKeyErr" class="set-desc" style="color: var(--err, #e05555); margin-top: 8px">{{ providerKeyErr }}</div>
+          <div class="p-actions">
+            <button class="btn" @click="providerKeyOpen = false">取消</button>
+            <button class="btn btn-primary" :disabled="providerKeyBusy || !providerKeyValue.trim()" @click="submitProviderKey">
+              {{ providerKeyBusy ? "添加中…" : "添加" }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- 添加账号弹窗（三方式：OAuth 登录 / 从 JSON/ZIP 文件 / 粘贴 JSON） -->
     <Teleport to="body">
@@ -2429,11 +2510,15 @@ onUnmounted(() => {
                 class="f-el-select strategy-select"
                 popper-class="glass-popper"
                 :model-value="shownStrategyChannel?.poolStrategy"
+                :disabled="!!shownStrategyChannel && isProvider(shownStrategyChannel)"
                 style="width: 140px"
                 @update:model-value="(v: string) => shownStrategyChannel && setStrategy(shownStrategyChannel, v as ProxyPoolStrategy)"
               >
                 <el-option v-for="s in STRATEGIES" :key="s.value" :value="s.value" :label="s.label" />
               </el-select>
+            </div>
+            <div v-if="shownStrategyChannel && isProvider(shownStrategyChannel)" class="set-desc" style="margin: -2px 0 6px">
+              自建提供商的 Key 没有到期时间 / 余额概念，固定按轮转（round_robin）使用——否则「先到期先用」会永远只选第一把。
             </div>
             <div class="auto-row">
               <span class="auto-label">成本档位</span>
@@ -3973,3 +4058,4 @@ onUnmounted(() => {
   background: #d97706 !important;
 }
 </style>
+

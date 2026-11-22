@@ -25,7 +25,7 @@ const syncing = ref("");
 const filter = ref("");
 const statusFilter = ref<"all" | "on" | "off">("all"); // 状态筛选：全部 / 已开启 / 已关闭
 const activeTab = ref(""); // "" = 全部
-const mainTab = ref<"catalog" | "alias" | "reverse">("catalog");
+const mainTab = ref<"catalog" | "alias" | "reverse" | "priority">("catalog");
 const ruleDialogOpen = ref(false);
 
 // 渠道候选 = 号池当前渠道（渠道后续扩充时自动跟进，不写死）
@@ -128,10 +128,19 @@ async function updateModelCustom(m: ProxyModel, patch: Partial<ModelCustomEntry>
   await refresh();
 }
 
-// ===== 模型映射（别名）管理 =====
+// ===== 模型映射（别名）管理：一个别名 → 有序目标列表（优先级链，逐个尝试） =====
 const aliasName = ref("");
-const aliasTarget = ref("");
-const aliases = computed<[string, string][]>(() => Object.entries(app.config.proxy.modelAliases || {}));
+const aliasPick = ref("");
+/** 正在编辑的目标链（顺序即优先级） */
+const aliasTargets = ref<string[]>([]);
+/** 兼容旧写法：字符串 = 单目标，数组 = 优先级链 */
+function aliasTargetList(v: string | string[] | undefined): string[] {
+  if (Array.isArray(v)) return v.filter((x) => typeof x === "string" && x.trim());
+  return typeof v === "string" && v.trim() ? [v] : [];
+}
+const aliases = computed<[string, string[]][]>(() =>
+  Object.entries(app.config.proxy.modelAliases || {}).map(([k, v]) => [k, aliasTargetList(v)] as [string, string[]])
+);
 
 // ===== 反向模型映射管理（统一请求名 -> 各渠道实际模型） =====
 const reverseName = ref("");
@@ -292,20 +301,52 @@ async function setOverride(m: ProxyModel, v: string) {
   await refresh();
 }
 
-async function addAlias() {
+// ===== 别名目标链编辑（顺序即优先级） =====
+function addAliasTarget() {
+  const t = aliasPick.value.trim();
+  if (!t) return;
+  if (aliasTargets.value.some((x) => x.toLowerCase() === t.toLowerCase())) return;
+  aliasTargets.value.push(t);
+  aliasPick.value = "";
+}
+
+function removeAliasTarget(i: number) {
+  aliasTargets.value.splice(i, 1);
+}
+
+function moveAliasTarget(i: number, delta: number) {
+  const j = i + delta;
+  if (j < 0 || j >= aliasTargets.value.length) return;
+  const [item] = aliasTargets.value.splice(i, 1);
+  aliasTargets.value.splice(j, 0, item);
+}
+
+function editAlias(from: string, targets: string[]) {
+  aliasName.value = from;
+  aliasTargets.value = [...targets];
+  aliasPick.value = "";
+}
+
+async function saveAlias() {
   const from = aliasName.value.trim();
-  const to = aliasTarget.value;
-  if (!from || !to) return;
-  if (from === to) {
+  if (!from) return;
+  if (!aliasTargets.value.length) {
+    err.value = "至少添加一个目标模型（可加多个，按顺序逐个尝试）";
+    return;
+  }
+  if (aliasTargets.value.some((t) => t.toLowerCase() === from.toLowerCase())) {
     err.value = "别名与目标模型不能相同";
     return;
   }
   const al = { ...(app.config.proxy.modelAliases || {}) };
-  al[from] = to;
+  // 单目标仍写字符串（旧版本/旧设备读得懂）；多目标才写数组
+  al[from] = aliasTargets.value.length === 1 ? aliasTargets.value[0] : [...aliasTargets.value];
   app.config.proxy.modelAliases = al;
+  const chain = aliasTargets.value.join(" → ");
   aliasName.value = "";
-  aliasTarget.value = "";
-  await persist(`映射 ${from} → ${to} 已生效`);
+  aliasTargets.value = [];
+  aliasPick.value = "";
+  await persist(`映射 ${from} → ${chain} 已生效`);
 }
 
 async function removeAlias(from: string) {
@@ -313,6 +354,70 @@ async function removeAlias(from: string) {
   delete al[from];
   app.config.proxy.modelAliases = al;
   await persist(`已移除映射 ${from}`);
+}
+
+// ===== 渠道优先级：全局默认顺序 + 模型级覆盖（顺序即优先级，未列出的渠道按打分垫底） =====
+const globalPriority = ref<string[]>([]);
+const globalPick = ref("");
+const overrideModel = ref("");
+const overridePriority = ref<string[]>([]);
+const overridePick = ref("");
+const modelPriorityRows = computed<[string, string[]][]>(() =>
+  Object.entries(app.config.proxy.modelChannelPriority || {}).map(([k, v]) => [k, Array.isArray(v) ? v : []] as [string, string[]])
+);
+
+/** 渠道显示名（优先级列表里统一走这里，避免各处各写一套回退） */
+function chName(id: string): string {
+  return channels.value.find((c) => c.id === id)?.display || id;
+}
+
+function addToPriority(list: string[], pick: string): string[] {
+  const id = pick.trim();
+  if (!id || list.some((x) => x.toLowerCase() === id.toLowerCase())) return list;
+  return [...list, id];
+}
+
+function movePriority(list: string[], i: number, delta: number): string[] {
+  const j = i + delta;
+  if (j < 0 || j >= list.length) return list;
+  const out = [...list];
+  const [item] = out.splice(i, 1);
+  out.splice(j, 0, item);
+  return out;
+}
+
+async function saveGlobalPriority() {
+  app.config.proxy.channelPriority = [...globalPriority.value];
+  await persist("全局渠道优先级已生效");
+}
+
+async function saveModelPriority() {
+  if (!overrideModel.value) {
+    err.value = "先选择要覆盖优先级的模型";
+    return;
+  }
+  const map = { ...(app.config.proxy.modelChannelPriority || {}) };
+  if (overridePriority.value.length) map[overrideModel.value] = [...overridePriority.value];
+  else delete map[overrideModel.value];
+  app.config.proxy.modelChannelPriority = map;
+  await persist(`模型 ${overrideModel.value} 的渠道优先级已生效`);
+}
+
+async function removeModelPriority(model: string) {
+  const map = { ...(app.config.proxy.modelChannelPriority || {}) };
+  delete map[model];
+  app.config.proxy.modelChannelPriority = map;
+  if (overrideModel.value === model) {
+    overrideModel.value = "";
+    overridePriority.value = [];
+  }
+  await persist(`已移除 ${model} 的渠道优先级覆盖`);
+}
+
+function editModelPriority(model: string) {
+  overrideModel.value = model;
+  overridePriority.value = [...((app.config.proxy.modelChannelPriority || {})[model] || [])];
+  overridePick.value = "";
 }
 
 /** 拉取官方模型目录（云端接口，用号池账号 token，不依赖本地软件）：写回 rules/catalog.json 热生效 */
@@ -359,7 +464,10 @@ async function syncAll() {
   }
 }
 
-onMounted(refresh);
+onMounted(async () => {
+  globalPriority.value = [...(app.config.proxy.channelPriority || [])];
+  await refresh();
+});
 </script>
 
 <template>
@@ -377,6 +485,9 @@ onMounted(refresh);
         </button>
         <button class="main-tab-btn" :class="{ active: mainTab === 'reverse' }" @click="mainTab = 'reverse'">
           全渠道反向模型映射
+        </button>
+        <button class="main-tab-btn" :class="{ active: mainTab === 'priority' }" @click="mainTab = 'priority'">
+          渠道优先级
         </button>
         <div style="flex: 1"></div>
         <button class="btn btn-ghost" @click="ruleDialogOpen = true">
@@ -617,19 +728,42 @@ onMounted(refresh);
       <div v-else-if="mainTab === 'alias'" class="card">
         <div class="card-title">
           自定义模型映射
-          <span class="right">客户端请求别名 → 实际模型 · 响应模型字段保持请求值</span>
+          <span class="right">客户端请求别名 → 目标模型链 · 响应模型字段保持请求值</span>
+        </div>
+        <div class="set-desc" style="margin-bottom: 10px">
+          一个别名可以配多个目标模型，<b>顺序即优先级</b>：前一个整体不可用（不在任何渠道目录 / 号池耗尽 / 渠道降级）才换下一个。
+          映射只改名字，<b>不会</b>把目标模型的其他渠道踢出候选——渠道先后由「渠道优先级」页决定。
         </div>
         <div class="alias-form">
-          <input v-model="aliasName" class="input" style="width: 220px" placeholder="别名（如 gpt-4o）" />
+          <input v-model="aliasName" class="input" style="width: 200px" placeholder="别名（如 gpt-4o）" />
           <span class="alias-arrow">→</span>
-          <el-select v-model="aliasTarget" class="f-el-select" popper-class="glass-popper" :persistent="false" style="width: 260px" placeholder="目标模型" filterable>
+          <el-select v-model="aliasPick" class="f-el-select" popper-class="glass-popper" :persistent="false" style="width: 240px" placeholder="选择目标模型" filterable>
             <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.id" />
           </el-select>
-          <button class="btn" :disabled="!aliasName.trim() || !aliasTarget" @click="addAlias">添加映射</button>
+          <button class="btn" :disabled="!aliasPick" @click="addAliasTarget">加入目标链</button>
+          <button class="btn btn-cta" :disabled="!aliasName.trim() || !aliasTargets.length" @click="saveAlias">
+            <i class="ph ph-check"></i>保存映射
+          </button>
+          <button v-if="aliasName || aliasTargets.length" class="btn" @click="aliasName = ''; aliasTargets = []; aliasPick = ''">重置</button>
+        </div>
+        <div v-if="aliasTargets.length" class="alias-list">
+          <span v-for="(t, i) in aliasTargets" :key="t" class="tag tag-dim alias-item">
+            <span class="alias-rank">{{ i + 1 }}</span>
+            <span class="mono">{{ t }}</span>
+            <button class="alias-del" :disabled="i === 0" title="上移" @click="moveAliasTarget(i, -1)">↑</button>
+            <button class="alias-del" :disabled="i === aliasTargets.length - 1" title="下移" @click="moveAliasTarget(i, 1)">↓</button>
+            <button class="alias-del" title="移除" @click="removeAliasTarget(i)">×</button>
+          </span>
         </div>
         <div v-if="aliases.length" class="alias-list">
-          <span v-for="[from, to] in aliases" :key="from" class="tag tag-dim alias-item">
-            <span class="mono">{{ from }}</span> → <span class="mono">{{ to }}</span>
+          <span v-for="[from, targets] in aliases" :key="from" class="tag tag-dim alias-item">
+            <span class="mono">{{ from }}</span>
+            <template v-for="t in targets" :key="t">
+              <span class="alias-arrow">→</span><span class="mono">{{ t }}</span>
+            </template>
+            <el-tooltip content="编辑映射" placement="top">
+              <button class="alias-del" @click="editAlias(from, targets)"><i class="ph ph-pencil-simple"></i></button>
+            </el-tooltip>
             <el-tooltip content="移除映射" placement="top">
               <button class="alias-del" @click="removeAlias(from)">×</button>
             </el-tooltip>
@@ -708,6 +842,101 @@ onMounted(refresh);
           暂无反向映射 —— 输入统一名称并为各渠道指定对应实际模型后点保存即可生效。
         </div>
       </div>
+
+      <!-- Tab 4: 渠道优先级（全局默认 + 模型级覆盖） -->
+      <div v-else-if="mainTab === 'priority'" class="card">
+        <div class="card-title">
+          渠道优先级
+          <span class="right">同名模型在多个渠道都有时，按这里的顺序选主渠道并排备选</span>
+        </div>
+        <div class="set-desc" style="margin-bottom: 10px">
+          顺序即优先级：靠前的渠道先接，降级 / 号池耗尽时按顺序往后切（仍受「单请求最多尝试渠道数」限制）。
+          未列出的渠道排在最后，彼此按「渠道路由策略」打分。这里只影响<b>渠道先后</b>，不改变模型名。
+        </div>
+
+        <div class="prio-title">全局默认顺序</div>
+        <div class="alias-form">
+          <el-select v-model="globalPick" class="f-el-select" popper-class="glass-popper" :persistent="false" style="width: 220px" placeholder="选择渠道加入顺序" filterable>
+            <el-option
+              v-for="c in channels.filter((x) => !globalPriority.includes(x.id))"
+              :key="c.id"
+              :value="c.id"
+              :label="c.display"
+            />
+          </el-select>
+          <button class="btn" :disabled="!globalPick" @click="globalPriority = addToPriority(globalPriority, globalPick); globalPick = ''">
+            <i class="ph ph-plus"></i>加入
+          </button>
+          <button class="btn btn-cta" @click="saveGlobalPriority"><i class="ph ph-check"></i>保存全局顺序</button>
+          <button class="btn" :disabled="!globalPriority.length" @click="globalPriority = []">清空</button>
+        </div>
+        <div v-if="globalPriority.length" class="alias-list">
+          <span v-for="(ch, i) in globalPriority" :key="ch" class="tag tag-dim alias-item">
+            <span class="alias-rank">{{ i + 1 }}</span>
+            <span>{{ chName(ch) }}</span>
+            <span class="mono" style="color: var(--text-3)">{{ ch }}</span>
+            <button class="alias-del" :disabled="i === 0" title="上移" @click="globalPriority = movePriority(globalPriority, i, -1)">↑</button>
+            <button class="alias-del" :disabled="i === globalPriority.length - 1" title="下移" @click="globalPriority = movePriority(globalPriority, i, 1)">↓</button>
+            <button class="alias-del" title="移除" @click="globalPriority = globalPriority.filter((x) => x !== ch)">×</button>
+          </span>
+        </div>
+        <div v-else class="set-desc" style="color: var(--text-3); margin-top: 6px">
+          未配置 —— 全部渠道按路由策略打分（现有行为）
+        </div>
+
+        <div class="prio-title" style="margin-top: 16px">模型级覆盖</div>
+        <div class="set-desc" style="margin-bottom: 8px">
+          只给个别模型单独排（例如让 gpt-4o 固定先走 Trae），优先于上面的全局顺序。键是<b>实际转发模型名</b>——别名链请填目标模型。
+        </div>
+        <div class="alias-form">
+          <el-select v-model="overrideModel" class="f-el-select" popper-class="glass-popper" :persistent="false" style="width: 260px" placeholder="选择模型" filterable>
+            <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.id" />
+          </el-select>
+          <el-select v-model="overridePick" class="f-el-select" popper-class="glass-popper" :persistent="false" style="width: 200px" placeholder="选择渠道" filterable>
+            <el-option
+              v-for="c in channels.filter((x) => !overridePriority.includes(x.id))"
+              :key="c.id"
+              :value="c.id"
+              :label="c.display"
+            />
+          </el-select>
+          <button class="btn" :disabled="!overridePick" @click="overridePriority = addToPriority(overridePriority, overridePick); overridePick = ''">
+            <i class="ph ph-plus"></i>加入
+          </button>
+          <button class="btn btn-cta" :disabled="!overrideModel" @click="saveModelPriority"><i class="ph ph-check"></i>保存覆盖</button>
+          <button class="btn" :disabled="!overridePriority.length" @click="overridePriority = []">清空</button>
+        </div>
+        <div v-if="overridePriority.length" class="alias-list">
+          <span v-for="(ch, i) in overridePriority" :key="ch" class="tag tag-dim alias-item">
+            <span class="alias-rank">{{ i + 1 }}</span>
+            <span>{{ chName(ch) }}</span>
+            <span class="mono" style="color: var(--text-3)">{{ ch }}</span>
+            <button class="alias-del" :disabled="i === 0" title="上移" @click="overridePriority = movePriority(overridePriority, i, -1)">↑</button>
+            <button class="alias-del" :disabled="i === overridePriority.length - 1" title="下移" @click="overridePriority = movePriority(overridePriority, i, 1)">↓</button>
+            <button class="alias-del" title="移除" @click="overridePriority = overridePriority.filter((x) => x !== ch)">×</button>
+          </span>
+        </div>
+        <div v-else class="set-desc" style="color: var(--text-3); margin-top: 6px">
+          未配置 —— 该模型沿用全局顺序
+        </div>
+
+        <div v-if="modelPriorityRows.length" class="alias-list">
+          <span v-for="[mid, list] in modelPriorityRows" :key="mid" class="tag tag-dim alias-item">
+            <span class="mono">{{ mid }}</span>
+            <span style="color: var(--text-3)">：</span>
+            <span>{{ list.map(chName).join(" > ") || "（空）" }}</span>
+            <el-tooltip content="编辑覆盖" placement="top">
+              <button class="alias-del" @click="editModelPriority(mid)"><i class="ph ph-pencil-simple"></i></button>
+            </el-tooltip>
+            <el-tooltip content="移除覆盖" placement="top">
+              <button class="alias-del" @click="removeModelPriority(mid)">×</button>
+            </el-tooltip>
+          </span>
+        </div>
+        <div v-else class="set-desc" style="color: var(--text-3); margin-top: 8px">
+          暂无模型级覆盖 —— 全部模型沿用上面的全局顺序
+        </div>
+      </div>
     </div>
 
     <!-- 批量启停确认（关闭/反选会改变大量模型的可用性，先确认再落盘） -->
@@ -740,12 +969,13 @@ onMounted(refresh);
           </header>
           <div class="rule-body">
             <div class="rule-item"><b>1. 渠道路由：</b>模型仅存在于单渠道 → 强制走该渠道；多源重叠 → per-model 覆盖优先，否则按路由策略打分。</div>
-            <div class="rule-item"><b>2. 自定义模型映射：</b>请求入口先把别名解析为实际模型再路由（响应模型字段保持请求值）。</div>
+            <div class="rule-item"><b>2. 自定义模型映射：</b>请求入口先把别名解析为<b>有序目标链</b>（单个目标 = 旧行为），前一个整体不可用时才换下一个；响应 model 字段保持请求值。映射只改名，目标的全部渠道仍参与路由。</div>
             <div class="rule-item"><b>3. 反向模型映射：</b>一个统一请求名映射到各渠道不同模型名，渠道确定后自动转为该渠道模型转发（响应保持统一请求名）。实际模型与统一名相同且属于渠道原生模型时，按恒等映射处理。</div>
             <div class="rule-item"><b>4. 上下文与思考强度：</b>支持在表格中行内自定义覆盖，修改后即时注入出站参数并反映在模型目录。</div>
             <div class="rule-item"><b>5. 全局回退降级：</b>模型未知或号池耗尽 → 按配置页「不可用时自动切换模型」统一设置切到全局回退模型（客户端无感）。</div>
             <div class="rule-item"><b>6. 模型级负缓存：</b>模型级限流（6004）/ 该号不支持（11102）→ 只冷却「账号×模型」组合，切模型即豁免。</div>
             <div class="rule-item"><b>7. 用量统计标记：</b>切换命中会在用量明细的备注列标记 alias→实际模型 / rev→实际模型 / fallback→实际模型。</div>
+            <div class="rule-item"><b>8. 渠道优先级：</b>同名模型在多个渠道都有时，按「渠道优先级」页的顺序选主渠道与备选（模型级覆盖优先于全局；未列出的渠道垫底、仍按打分）。显式钉死（模型目录的「渠道覆盖」/ Key 指定渠道 / 指定渠道优先策略）优先于优先级表。</div>
           </div>
           <footer class="rule-foot">
             <button class="btn btn-primary" @click="ruleDialogOpen = false">我知道了</button>
@@ -1107,6 +1337,28 @@ onMounted(refresh);
 }
 .alias-del:hover {
   color: var(--err, #e05555);
+}
+.alias-del:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.alias-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--bg-3, rgba(255, 255, 255, 0.08));
+  color: var(--text-3);
+  font-size: 10px;
+}
+.prio-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin: 4px 0 8px;
 }
 /* 自定义单元格（上下文与思考强度） */
 .custom-cell {

@@ -26,6 +26,7 @@ const READ = new Set([
   "proxy_status",
   "proxy_keys_list",
   "proxy_pool",
+  "proxy_pool_providers",
   "proxy_channel_list",
   "proxy_models",
   "proxy_rules_list",

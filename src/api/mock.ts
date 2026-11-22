@@ -75,8 +75,10 @@ function defaultConfig(): AppConfig {
       humanizeJitter: true,
       disabledModels: [],
       modelFallback: {},
-      modelAliases: { "gpt-4o": "kimi-k3" },
+      modelAliases: { "gpt-4o": ["kimi-k3", "glm-5.2"] },
       modelReverseAliases: {},
+      channelPriority: [],
+      modelChannelPriority: {},
       modelCustom: {},
       autoFallbackEnabled: true,
       fallbackModel: "glm-5.2",
@@ -1356,6 +1358,7 @@ export const mock = {
           ],
         };
       case "proxy_pool":
+      case "proxy_pool_providers":
         return JSON.parse(JSON.stringify(PROXY_POOL));
       // 渠道启闭（预览）：list 全量带 enabled；toggle 写 mock 配置即生效
       case "proxy_channel_list":

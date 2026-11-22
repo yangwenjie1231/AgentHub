@@ -132,6 +132,7 @@ const ALLOWED_COMMANDS = new Set([
   "proxy_key_delete",
   "proxy_keys_delete",
   "proxy_pool",
+  "proxy_pool_providers",
   "proxy_channel_list",
   "proxy_channel_toggle",
   "proxy_pool_strategy",

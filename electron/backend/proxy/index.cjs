@@ -707,13 +707,13 @@ function openAuthWindow(opts) {
   };
 }
 
-/** 号池全量视图：五渠道聚合 + 账号明细 + 调度策略（号池页数据源） */
+/** 号池全量视图：内置渠道聚合 + 自建提供商 + 账号明细 + 调度策略（号池页数据源） */
 function poolView(opts) {
   const all = !!(opts && opts.all); // 弹窗需要全量（含已关闭渠道，带开关），页面视图默认只出启用的
+  const withProviders = !!(opts && opts.providers); // 号池页专用：把自建提供商合并进渠道列表
   const agents = store.listAgents();
   const localLogins = currentLocalLogins();
   const health = server.channelHealthSnapshot(); // 渠道降级快照一次取全（循环内逐渠道取是全表快照 ×5）
-  const channelEnabled = settings().channelEnabled || {};
   const checkinRules = settings().checkinAutoRules || {};
   const now = Date.now();
   // 阈值随设置热生效（无需重启网关）：每次出号池视图前对齐一次（廉价的模块级 setter）。
@@ -722,10 +722,10 @@ function poolView(opts) {
   // 逐包一次全量读出再分桶：每账号一次查是 N+1（200 账号实测 15ms 上下，方差大）。
   // store.cjs 的 listKeys() 统计每把 Key 的今日用量走的也是「一次全量 + Map join」同一形态
   const packagesByAccount = store.listAllCreditPackages();
-  return store.CHANNELS.filter((c) => all || channelOn(c.id)).map((c) => {
-    const summary = pool.poolSummary(c.id);
-    const localUid = String((localLogins[c.id] && localLogins[c.id].uid) || "");
-    const accounts = pool.poolAccounts(c.id).map((a) => ({
+  /** 账号明细装饰：内置渠道与自建提供商**同一口径**（Key 本来就在同一张 accounts 表里） */
+  const decorateAccounts = (channelId) => {
+    const localUid = String((localLogins[channelId] && localLogins[channelId].uid) || "");
+    return pool.poolAccounts(channelId).map((a) => ({
       ...a,
       modelCool: pool.accountModelCool(a.id),
       // 逐包明细：时间态（expired/expiringSoon）每次出视图重算，不落库
@@ -733,10 +733,13 @@ function poolView(opts) {
       // 当前电脑上的 agent 客户端登录的就是这个账号（按本机登录态 uid 比对）
       liveHere: !!(localUid && a.uid && String(a.uid) === localUid),
     }));
+  };
+  const builtinRows = store.CHANNELS.filter((c) => all || channelOn(c.id)).map((c) => {
     const agent = agents.find((a) => a.id === c.id) || {};
     const rule = checkinRules[c.id];
     return {
       ...c,
+      kind: "builtin",
       // 成本档：库内值优先（用户可能改过），空值回落 CHANNELS 种子默认
       costTier: agent.costTier || c.costTier || "",
       poolStrategy: agent.poolStrategy || "expire_first",
@@ -744,11 +747,38 @@ function poolView(opts) {
       checkinAuto: { enabled: !!(rule && rule.enabled), time: (rule && rule.time) || "09:00", jitterMin: Number((rule && rule.jitterMin) || 0) },
       // 渠道启闭（「上游启闭」弹窗）：缺省 = 启用
       enabled: channelOn(c.id),
-      summary,
-      accounts,
+      summary: pool.poolSummary(c.id),
+      accounts: decorateAccounts(c.id),
       health: health[c.id] || null, // 降级状态（until/reason/streak），null=正常
     };
   });
+  // 自建提供商：Key 存同一个 accounts 表（channel = 提供商 slug），池调度/冷却/用量统计全部复用，
+  // 只是不在 store.CHANNELS 常量里——号池页以前因此看不到它们。
+  // 只有号池页（opts.providers）才追加：其余页面（上游启闭 / 渠道覆盖 / 号池同步）都按内置渠道口径工作，
+  // 混进来会给出无效选项。
+  if (!withProviders) return builtinRows;
+  const providerRows = store.listProviders()
+    .filter((p) => p.enabled)
+    .map((p) => {
+      const agent = agents.find((a) => a.id === p.id) || {};
+      return {
+        id: p.id,
+        display: p.display,
+        domain: p.domain || "",
+        kind: p.kind || "openai_compat",
+        baseUrl: p.baseUrl || "",
+        costTier: agent.costTier || "",
+        // 提供商 Key 没有到期/余额概念：默认且固定 round_robin（写路径在 proxy_pool_strategy 里也收紧）
+        poolStrategy: agent.poolStrategy || "round_robin",
+        // 提供商没有签到/额度查询接口：字段保留空值，UI 按 kind 隐藏对应按钮
+        checkinAuto: { enabled: false, time: "09:00", jitterMin: 0 },
+        enabled: channelOn(p.id),
+        summary: pool.poolSummary(p.id),
+        accounts: decorateAccounts(p.id),
+        health: health[p.id] || null,
+      };
+    });
+  return [...builtinRows, ...providerRows];
 }
 
 function gatewayStatus() {
@@ -880,6 +910,8 @@ function register(ipcMain) {
 
   // ===== 号池 =====
   ipcMain.handle("proxy_pool", handle(() => poolView()));
+  // 号池页专用视图：内置渠道 + 启用中的自建提供商（Key 同表、同一套轮转/冷却）
+  ipcMain.handle("proxy_pool_providers", handle(() => poolView({ providers: true })));
   // 渠道启闭（「上游启闭」弹窗）：list = 全量含已关闭渠道（弹窗数据源，带 enabled）；
   // toggle = 写整体配置 proxy.channelEnabled + 广播 status 事件，各页面事件刷新即动态显隐
   ipcMain.handle("proxy_channel_list", handle(() => poolView({ all: true })));
@@ -901,6 +933,9 @@ function register(ipcMain) {
     return ok({ channel, enabled: enabled !== false });
   }));
   ipcMain.handle("proxy_pool_strategy", handle(({ channel, strategy }) => {
+    // 自建提供商的 Key 没有到期时间/余额概念：expire_first（按到期排序）与 credit_first（按余额）
+    // 都会退化成「永远选第一把」，多 Key 轮转形同不存在 → 一律固定 round_robin
+    if (store.getProvider(channel)) strategy = "round_robin";
     if (!store.setPoolStrategy(channel, strategy)) return fail("不支持的调度策略");
     oplog.log("info", "网关配置", `${store.channelDisplay(channel)} 调度策略改为 ${strategy}`, { channel });
     return ok({});
@@ -1602,4 +1637,5 @@ function register(ipcMain) {
 }
 
 // 计划判定与抖动的纯函数一并导出：供自测直接验证跨午夜 / 不补欠账 / 已完成等分支
-module.exports = { boot, shutdown, stopTimers, setRuntime, register, settings, checkinJitterOffset, checkinPlannedAt, checkinDueKey, parseAccountsJson, normalizeAccountJson, METADATA_ONLY_MESSAGE, checkinBatch };
+// poolView 供自测断言「号池页合并自建提供商」与「其余页面口径不变」（tools/proxy-pool-providers-selftest.cjs）
+module.exports = { boot, shutdown, stopTimers, setRuntime, register, settings, checkinJitterOffset, checkinPlannedAt, checkinDueKey, parseAccountsJson, normalizeAccountJson, METADATA_ONLY_MESSAGE, checkinBatch, poolView };

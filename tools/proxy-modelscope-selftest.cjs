@@ -211,7 +211,10 @@ async function T(name, fn) {
   await T("T10 chat 含非对象帧守卫（防 null/数组帧中断整条流）", () => {
     const src = fs.readFileSync(path.join(__dirname, "..", "electron", "backend", "proxy", "adapters.cjs"), "utf8");
     const i = src.indexOf("const modelscope = {");
-    const body = src.slice(i, i + 12000);
+    // 切片终点用下一个适配器的起点，不用固定长度：往魔搭块里加代码（如 classifyError）
+    // 会把固定 12000 字符的窗口挤出守卫所在位置，测试就会假红
+    const j = src.indexOf("const lobster = {", i);
+    const body = src.slice(i, j > i ? j : i + 20000);
     assert.ok(/typeof data !== "object"/.test(body), "应有非对象帧类型判断");
     assert.ok(/Array\.isArray\(data\)/.test(body), "应排除数组帧");
   });
@@ -354,22 +357,37 @@ async function T(name, fn) {
     console.log(`      issuer=${r.data.issuer}`);
   });
 
-  // ===== T22 403 前置门槛识别（双账号实测发现：绑定≠可推理，还需实名） =====
+  // ===== T22 前置门槛识别（双账号实测发现：绑定≠可推理，还需实名） =====
   // 背景（2026-10-06 双账号实测）：账号 A 推理 200，账号 B 403。B 的完整错误为
   //   "To use API-Inference, please make sure your associated Aliyun account is real-name verified"
   // 两个账号的 userinfo / balance 都 200 —— 说明接入链路完好，被拒是上游的实名门槛。
   // 这类错误属「账号侧可自行修复」，必须给出可操作指引，不能混成通用 502。
-  // 断言方式：源码级（这两条分支无法在无凭据环境下触发真实上游 403）。
-  await T("T22 403 前置门槛（未实名/未绑云）被识别为可操作提示", () => {
+  // 2026-11-13 实测补充：同一个「未绑云」门槛改为回 **401**
+  //   （`上游 HTTP 401：{"error":{"message":"Please bind your Alibaba Cloud account before use."}}`），
+  //   而只认 403 的旧判据会漏给通用分类器 → 判 relogin → 号池把好号标「凭证失效」，
+  //   且正文里的 HTTP 401 让 DSH 客户端显示成「API 密钥无效」（把用户送去查 Key）。
+  await T("T22 前置门槛（未实名/未绑云，401 或 403）被识别为可操作提示", () => {
     const src = fs.readFileSync(path.join(__dirname, "..", "electron", "backend", "proxy", "adapters.cjs"), "utf8");
     const i = src.indexOf("const modelscope = {");
     const body = src.slice(i, src.indexOf("const lobster = {", i));
     assert.ok(/real-name|realname|实名/i.test(body), "应识别实名认证错误（real-name verified）");
     assert.ok(/bind your Alibaba Cloud account|绑定阿里云/i.test(body), "应识别未绑定阿里云错误");
     assert.ok(/accountsettings/.test(body), "提示里应带可操作的修复链接（accountsettings）");
-    // 必须发生在 fetchStream 抛错路径上（403 是非 2xx，SSE pump 不会执行）
-    assert.ok(/HTTP 403/.test(body), "应针对 fetchStream 抛出的 HTTP 403 做判定（而非仅 SSE 帧）");
+    // 必须发生在 fetchStream 抛错路径上（非 2xx，SSE pump 不会执行）
+    assert.ok(/HTTP 40\[13\]/.test(body), "应针对 40[13] 做判定（上游 2026-11 实测该门槛回 401）");
     assert.ok(/needRealName|needBind/.test(body), "应回报可区分的标记（供上层/UI 判断）");
+    // 渠道级分类：把 401/403 门槛拦成 account_gate（不判 relogin），文案不带「HTTP 401」
+    assert.ok(/classifyError\s*\(/.test(body), "魔搭应有渠道级 classifyError（拦 401/403 门槛）");
+    const gate = ad.classifyError({
+      status: 401,
+      body: '{"error":{"message":"Please bind your Alibaba Cloud account before use.","request_id":"x"}}',
+    });
+    assert.ok(gate && gate.kind === "account_gate", "未绑云的 401 应分类为 account_gate，实际 " + JSON.stringify(gate));
+    // 状态码必须换掉：401/403 会让客户端按状态码判 AUTH（DSH 显示「API 密钥无效」）
+    assert.strictEqual(gate.status, 502, "account_gate 回给客户端的状态码必须是 502（不能是 401/403）");
+    assert.ok(!/401|403/.test(String(gate.message)), "文案不得带上游的 HTTP 401/403（客户端会读成鉴权失败）");
+    assert.ok(/accountsettings/.test(String(gate.message)), "文案应带可操作链接");
+    assert.ok(ad.classifyError({ status: 401, message: "上游 HTTP 401：token expired" }) === null, "普通 401 不得误判成 account_gate");
   });
 
   // ===== T23 双账号共存的结构前提（uid 唯一 + 凭据独立） =====

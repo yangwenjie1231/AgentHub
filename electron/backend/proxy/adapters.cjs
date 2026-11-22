@@ -2348,6 +2348,14 @@ function raccoonRefreshFailHint(rejectCode, triedPull) {
 
 const raccoon = {
   id: "raccoon",
+  /** 小浣熊余额不足虽返回 HTTP 400，但业务码明确是账号积分耗尽，允许号池换号。 */
+  classifyError(e) {
+    if (!e || e.status !== 400) return null;
+    let error;
+    try { error = JSON.parse(String(e.body || "")).error; } catch { return null; }
+    if (!error || error.code !== "insufficient_points") return null;
+    return { kind: "credit", switchable: true, status: 402 };
+  },
 
   // 临期预刷新窗口（credits.cjs 用）：小浣熊 access 仅 3h（会话1 §2），若沿用默认 24h，
   // 每轮额度刷新（含定时 30min 一轮）都会触发一次刷新——与桌面端抢同一个 refresh_token
@@ -2858,6 +2866,36 @@ const modelscope = {
     return rules.get("headers.json").modelscope;
   },
 
+  /** 魔搭的「未绑定阿里云账号 / 未实名」门槛**不是账号失效**：2026-11-13 实测同一个门槛
+   *  以 HTTP 401 返回（`Please bind your Alibaba Cloud account before use.`），
+   *  交给通用分类器会被判成 relogin（401）→ 号池把好号标「凭证失效」、文案还引导用户重新登录，
+   *  而正确动作是去魔搭账号设置里绑云/实名。
+   *  但门槛是**账号级**的（同一台机器上另一个已绑云的号照常能推理，2026-11-13 实测：
+   *  魔搭 35c6fd 连续 200，同渠道的魔搭 9ecd07 一直是这条 401）——所以仍然要换号，
+   *  只是不能按「凭证失效」处置，文案也不能带上游那句 HTTP 401。
+   *  ⚠ 锚点必须专有：只认这两句上游原文，不能靠「有 401/403 就跳」。
+   *  e.accountGate：server.cjs 的 attemptChat 已识别过并改写过（避免走 401 刷新链路），
+   *  此时状态码已被改成 502、正文仍是上游原文，故也要认这个标记。 */
+  classifyError(e) {
+    if (!e) return null;
+    const s = String(e.body || e.message || "");
+    const looksGate = /bind your Alibaba Cloud account|real-name|realname|绑定阿里云|实名/i.test(s);
+    const statusGate = e.status === 401 || e.status === 403;
+    if (!looksGate || (!e.accountGate && !statusGate)) return null;
+    const realName = /real-name|realname|实名/i.test(s);
+    return {
+      kind: "account_gate",
+      switchable: true,
+      // 回给客户端的**不能**是 401/403：客户端（DSH 的 pi-ai 分类器）按状态码或正文里的
+      // 「401/403」判 AUTH，就会把「这个号没绑阿里云」显示成「API 密钥无效」，把用户
+      // 送去查网关 Key——而 Key 完全正常。502 = 上游此刻对这个账号不可用，语义也成立。
+      status: 502,
+      message: realName
+        ? "该魔搭账号绑定的阿里云账号未完成实名认证，无法调用推理。请到 https://www.modelscope.cn/my/accountsettings 完成实名后重试。"
+        : "该魔搭账号尚未绑定阿里云账号，无法调用推理。请到 https://www.modelscope.cn/my/accountsettings 绑定后再试。",
+    };
+  },
+
   /** 对话头：官方网关只认 Bearer（实测三头对 api-inference 非必需，但带上无害且与站点一致） */
   chatHeaders(token) {
     const c = this.cfg();
@@ -3068,19 +3106,23 @@ const modelscope = {
       ({ resp, cancelTimer } = await fetchStream(c.chatUrl, { method: "POST", headers, body: payload, firstByteMs: firstByteBudgetMs(payload) }));
     } catch (e) {
       // 非 2xx 由 fetchStream 抛出（形如「上游 HTTP 403：{...错误体...}」）。
-      // 魔搭的 403 有两种**账号侧可自行修复**的前置条件，必须给出可操作指引而非通用 502：
-      //   ① 未绑定阿里云账号   → "please bind your Alibaba Cloud account"
+      // 魔搭的前置门槛有两种**账号侧可自行修复**的条件，必须给出可操作指引而非通用 502：
+      //   ① 未绑定阿里云账号   → "Please bind your Alibaba Cloud account before use."
       //   ② 已绑定但未实名认证 → "real-name verified"（2026-10-06 双账号实测发现）
-      // 二者都属 403；其余 4xx/5xx 原样上抛交由通用分类器处理。
+      // ⚠ 状态码不是稳定的 403：2026-11-13 实测同一个「未绑云」门槛改为回 **401**
+      //   （`上游 HTTP 401：{"error":{"message":"Please bind your Alibaba Cloud account before use."}}`）。
+      //   只认 403 的旧判据于是漏掉这条，落到通用分类器被判成 relogin（凭证失效）——
+      //   既给了错误的「请重新登录」指引，客户端还会因为正文里带 401 而显示「API 密钥无效」。
+      //   故两个门槛一律 40[13] 通吃；其余 4xx/5xx 原样上抛交由通用分类器处理。
       const text = String((e && e.message) || "");
-      if (/HTTP 403/.test(text) && /real-name|realname|实名/i.test(text)) {
+      if (/HTTP 40[13]/.test(text) && /real-name|realname|实名/i.test(text)) {
         emit({
           type: "error", status: 403, code: 403,
           message: "该魔搭账号绑定的阿里云账号未完成实名认证，无法调用推理。请到 https://www.modelscope.cn/my/accountsettings 完成实名后重试。",
         });
         return { status: 403, planLimit: false, needRealName: true };
       }
-      if (/HTTP 403/.test(text) && /bind your Alibaba Cloud account|绑定阿里云/i.test(text)) {
+      if (/HTTP 40[13]/.test(text) && /bind your Alibaba Cloud account|绑定阿里云/i.test(text)) {
         emit({
           type: "error", status: 403, code: 403,
           message: "该魔搭账号尚未绑定阿里云账号，无法调用推理。请到 https://www.modelscope.cn/my/accountsettings 绑定后再试。",

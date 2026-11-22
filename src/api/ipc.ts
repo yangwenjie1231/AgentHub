@@ -224,7 +224,7 @@ export interface ProxyPoolSyncStatus {
   deviceName: string;
 }
 export const proxyPoolsyncStatus = () => call<ProxyPoolSyncStatus>("proxy_poolsync_status");
-export const proxyPoolsyncRun = (channel?: ProxyChannelId | "") =>
+export const proxyPoolsyncRun = (channel?: string) =>
   // 长任务：主进程 running 互斥 + 进度事件 + proxy_poolsync_cancel 托底
   call<{ ok: boolean; message?: string; summary?: string; pulled?: number; added?: number; updated?: number; removed?: number; skipped?: number; uploaded?: boolean }>(
     "proxy_poolsync_run",
@@ -301,16 +301,18 @@ export const proxyKeysDeleteBatch = (ids: string[]) =>
 
 // ===== 反代网关：号池 / 凭据接入 =====
 export const proxyPool = () => call<ProxyChannelView[]>("proxy_pool");
+/** 号池页视图：内置渠道 + 启用中的自建提供商（提供商 Key 与内置账号同一套轮转/冷却） */
+export const proxyPoolProviders = () => call<ProxyChannelView[]>("proxy_pool_providers");
 /** 渠道启闭（「上游启闭」弹窗）：list = 全量含已关闭渠道（带 enabled）；toggle = 写配置 + 广播事件即时生效 */
 export const proxyChannelList = () => call<ProxyChannelView[]>("proxy_channel_list");
-export const proxyChannelToggle = (channel: ProxyChannelId | string, enabled: boolean) =>
+export const proxyChannelToggle = (channel: string, enabled: boolean) =>
   call<{ ok: boolean; channel?: string; enabled?: boolean; message?: string }>("proxy_channel_toggle", { channel, enabled });
-export const proxyPoolStrategy = (channel: ProxyChannelId, strategy: ProxyPoolStrategy) =>
+export const proxyPoolStrategy = (channel: string, strategy: ProxyPoolStrategy) =>
   call<{ ok: boolean; message?: string }>("proxy_pool_strategy", { channel, strategy });
 /** 渠道成本档（cost-first 路由排序的标注来源） */
-export const proxyPoolTier = (channel: ProxyChannelId, tier: ProxyCostTier) =>
+export const proxyPoolTier = (channel: string, tier: ProxyCostTier) =>
   call<{ ok: boolean; message?: string }>("proxy_pool_tier", { channel, tier });
-export const proxyAccountAdd = (opts: { channel: ProxyChannelId; name?: string; token: string; refreshToken?: string; uid?: string }) =>
+export const proxyAccountAdd = (opts: { channel: string; name?: string; token: string; refreshToken?: string; uid?: string }) =>
   call<{ ok: boolean; id?: string; message?: string }>("proxy_account_add", opts as unknown as Record<string, unknown>);
 export const proxyAccountRemove = (id: string) => call<{ ok: boolean; message?: string }>("proxy_account_remove", { id });
 /** 批量删除（号池列表多选）：主进程逐个走单删链路（墓碑先行 + WebDAV 传播），removed = 实删条数 */
@@ -355,7 +357,7 @@ export const proxyCreditsRefresh = () =>
   // 逐账号串行刷新，账号多必然超 45s
   call<{ ok: boolean; total?: number; failed?: number; message?: string }>("proxy_credits_refresh", {}, 0);
 /** 只刷新指定渠道的号池额度（号池页右上角「刷新当前渠道」） */
-export const proxyCreditsRefreshChannel = (channel: ProxyChannelId) =>
+export const proxyCreditsRefreshChannel = (channel: string) =>
   call<{ ok: boolean; total?: number; failed?: number; results?: { ok: boolean; message?: string; unavailable?: boolean; credits?: number }[] }>(
     "proxy_credits_refresh_channel",
     { channel },
@@ -363,36 +365,36 @@ export const proxyCreditsRefreshChannel = (channel: ProxyChannelId) =>
   );
 /** 批量签到：status = 查询状态；checkin = 执行签到；trial = 国际版加油包（action 缺省 checkin）。
  *  逐账号串行 + 随机抖动 + 可能的验证码二段流，主进程 checkinBusy 互斥托底，豁免看门狗 */
-export const proxyCheckinStatus = (channel?: ProxyChannelId | "", accountId?: string) =>
+export const proxyCheckinStatus = (channel?: string, accountId?: string) =>
   call<{ ok: boolean; action: string; total: number; okCount: number; rows: ProxyCheckinRow[] }>("proxy_checkin_status", { channel, accountId }, 0);
-export const proxyCheckinRun = (opts: { channel?: ProxyChannelId | ""; accountId?: string; action?: "checkin" | "trial" }) =>
+export const proxyCheckinRun = (opts: { channel?: string; accountId?: string; action?: "checkin" | "trial" }) =>
   call<{ ok: boolean; action: string; total: number; okCount: number; rows: ProxyCheckinRow[]; message?: string }>("proxy_checkin_run", opts as Record<string, unknown>, 0);
 /** 按渠道设置自动签到（号池页「自动签到」弹窗）：时间/抖动写整体配置，保存即生效；读源在 proxy_pool 视图 */
-export const proxyCheckinAutoSet = (opts: { channel: ProxyChannelId; enabled: boolean; time: string; jitterMin: number }) =>
-  call<{ ok: boolean; channel: ProxyChannelId; enabled: boolean; time: string; jitterMin: number; message?: string }>(
+export const proxyCheckinAutoSet = (opts: { channel: string; enabled: boolean; time: string; jitterMin: number }) =>
+  call<{ ok: boolean; channel: string; enabled: boolean; time: string; jitterMin: number; message?: string }>(
     "proxy_checkin_auto_set",
     opts as unknown as Record<string, unknown>
   );
 /** 扫描本机已装软件的登录态（凭据不出主进程，只回候选信息） */
 export const proxyScan = () => call<ProxyScanCandidate[]>("proxy_scan");
 /** 导入本机候选；file/uid 用于身份核对（两次扫描之间文件变化时不至于导错账号） */
-export const proxyScanImport = (index: number, channel?: ProxyChannelId, file?: string, uid?: string) =>
+export const proxyScanImport = (index: number, channel?: string, file?: string, uid?: string) =>
   call<{ ok: boolean; id?: string; updated?: boolean; message?: string }>("proxy_scan_import", { index, channel, file, uid });
 /** 拉起对应渠道的官方登录（授权页由主进程 shell.openExternal 打开，结果经 app:event 回流）；
  *  userCode 仅 Cline 设备授权返回（前端显示用户码，供手动输码） */
-export const proxyOauthBegin = (channel: ProxyChannelId) =>
+export const proxyOauthBegin = (channel: string) =>
   call<{ ok: boolean; url?: string; mode?: string; port?: number; userCode?: string; message?: string }>("proxy_oauth_begin", { channel });
 /** AutoClaw 国际版 OAuth：带上前端跑完阿里云滑块的验证串换授权地址（主进程占白名单端口回环等回调） */
-export const proxyOauthBeginWithCaptcha = (channel: ProxyChannelId, captchaVerifyParam: string, vendor: "zai" | "google" = "zai") =>
+export const proxyOauthBeginWithCaptcha = (channel: string, captchaVerifyParam: string, vendor: "zai" | "google" = "zai") =>
   call<{ ok: boolean; url?: string; mode?: string; port?: number; message?: string }>("proxy_oauth_begin", { channel, captchaVerifyParam, vendor }, 0);
 /** AutoClaw 国际版：风控配置（enabled/prefix/sceneId，前端初始化阿里云滑块用） */
-export const proxyAutoclawCaptchaConfig = (channel: ProxyChannelId) =>
+export const proxyAutoclawCaptchaConfig = (channel: string) =>
   call<{ ok: boolean; enabled?: boolean; region?: string; prefix?: string; sceneId?: string; supplier?: string; message?: string }>("proxy_autoclaw_captcha_config", { channel }, 0);
 /** AutoClaw 国内版：发送短信验证码（返回 deviceId，登录时必须沿用） */
-export const proxyAutoclawSmsSend = (channel: ProxyChannelId, phone: string) =>
+export const proxyAutoclawSmsSend = (channel: string, phone: string) =>
   call<{ ok: boolean; deviceId?: string; message?: string }>("proxy_autoclaw_sms_send", { channel, phone }, 0);
 /** AutoClaw 国内版：验证码登录（deviceId 沿用发码返回值；code 传 6 位数字字符串，主进程转 JSON number） */
-export const proxyAutoclawSmsLogin = (channel: ProxyChannelId, phone: string, code: string, deviceId: string) =>
+export const proxyAutoclawSmsLogin = (channel: string, phone: string, code: string, deviceId: string) =>
   call<{ ok: boolean; id?: string; uid?: string; updated?: boolean; message?: string }>("proxy_autoclaw_sms_login", { channel, phone, code, deviceId }, 0);
 /** Loomy（讯飞）：发送短信验证码（返回 msgid，登录时必须沿用） */
 export const proxyLoomySmsSend = (phone: string) =>
@@ -405,13 +407,13 @@ export const proxyCodeartsWelfarePreview = (accountId = "") =>
   call<{ ok: boolean; rows?: { name: string; ok: boolean; message: string }[]; message?: string }>("proxy_codearts_welfare_preview", { accountId }, 0);
 export const proxyOauthCancel = () => call<{ ok: boolean; cancelled?: boolean }>("proxy_oauth_cancel");
 /** 兜底：浏览器没跳回回环地址时，把地址栏内容整段粘回来完成登录（串行换 token，可能多次上游请求） */
-export const proxyOauthSubmitCallback = (channel: ProxyChannelId, url: string) =>
+export const proxyOauthSubmitCallback = (channel: string, url: string) =>
   call<{ ok: boolean; message?: string }>("proxy_oauth_submit_callback", { channel, url }, 0);
 /** 粘贴 JSON 批量添加账号（单个对象 / 数组 / {accounts:[...]}，字段容忍别名） */
-export const proxyAccountImportJson = (channel: ProxyChannelId, json: string) =>
+export const proxyAccountImportJson = (channel: string, json: string) =>
   call<{ ok: boolean; added?: number; dup?: number; invalid?: number; message?: string }>("proxy_account_import_json", { channel, json });
 /** 从 JSON/ZIP 文件添加账号（主进程弹文件选择框等用户操作；zip 读取包内全部 .json 合并导入） */
-export const proxyAccountImportFile = (channel: ProxyChannelId) =>
+export const proxyAccountImportFile = (channel: string) =>
   call<{ ok: boolean; canceled?: boolean; added?: number; dup?: number; invalid?: number; file?: string; message?: string }>("proxy_account_import_file", { channel }, 0);
 
 // ===== 反代网关：模型 / 统计 / 规则 =====
@@ -836,3 +838,4 @@ export const remoteTargetsDelete = (id: string) => call<RemoteTargetsResult>("re
 export const remoteTargetsActivate = (id: string) => call<RemoteTargetsResult>("remote_targets_activate", { id });
 export const remoteTest = (p: { id?: string; baseUrl?: string; token?: string }) =>
   call<import("../types").RemoteTestResult>("remote_test", p as unknown as Record<string, unknown>, 15000);
+

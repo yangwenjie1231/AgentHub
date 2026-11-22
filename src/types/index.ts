@@ -336,10 +336,17 @@ export interface ProxyConfig {
   disabledModels: string[];
   /** 模型 → 回退模型（未知模型/号池耗尽时自动切换，单跳；旧版 per-model 配置，优先于全局回退） */
   modelFallback: Record<string, string>;
-  /** 自定义模型映射：别名 → 目标模型 id（请求入口先解析别名再路由，响应 model 字段保持请求值） */
-  modelAliases: Record<string, string>;
+  /** 自定义模型映射：别名 → 目标模型 id（单个字符串 = 单目标，旧写法）或**有序目标数组**（优先级链，逐个尝试）。
+   *  映射只改名、不减少候选渠道；每个目标的渠道候选仍为全量，顺序由 channelPriority / modelChannelPriority 决定。
+   *  请求入口先解析别名再路由，响应 model 字段保持请求值 */
+  modelAliases: Record<string, string | string[]>;
   /** 反向模型映射：统一请求模型名 → { [渠道 id]: 渠道实际模型名 }（渠道确定后解析并转发实际模型，响应 model 字段保持统一请求名） */
   modelReverseAliases: Record<string, Record<string, string>>;
+  /** 显式渠道优先级（渠道 id 数组，靠前优先）：多源重叠时决定主渠道与备选顺序；
+   *  空数组 = 沿用 routeOrder 打分（默认，行为与引入前一致），未列出的渠道排最后 */
+  channelPriority: string[];
+  /** 模型 → 渠道优先级数组（模型级覆盖，优先于 channelPriority） */
+  modelChannelPriority: Record<string, string[]>;
   /** 模型参数自定义覆盖：modelId → 自定义参数（上下文长度、最大输出、思考强度） */
   modelCustom: Record<string, ModelCustomEntry>;
   /** 不可用时自动切换模型（统一设置，默认开）：模型未知或号池耗尽时切到 fallbackModel */
@@ -464,7 +471,8 @@ export interface ProxyCreditPackage {
 
 export interface ProxyAccount {
   id: string;
-  channel: ProxyChannelId;
+  /** 所属渠道：内置渠道 id 或自建提供商 slug */
+  channel: string;
   uid: string;
   name: string;
   status: ProxyAccountStatus;
@@ -494,7 +502,7 @@ export interface ProxyAccount {
 }
 
 export interface ProxyPoolSummary {
-  channel: ProxyChannelId;
+  channel: string;
   totalCredits: number;
   accountCount: number;
   onlineCount: number;
@@ -516,7 +524,12 @@ export interface ProxyChannelHealth {
 }
 
 export interface ProxyChannelView {
-  id: ProxyChannelId;
+  /** 渠道 id：内置渠道为 ProxyChannelId，自建提供商为任意 slug（见 kind） */
+  id: string;
+  /** 渠道类型：builtin = 内置生态渠道；openai_compat = 自建提供商（号池合并展示用） */
+  kind?: ProxyChannelKind;
+  /** 自建提供商的 Base URL（内置渠道为空） */
+  baseUrl?: string;
   display: string;
   domain: string;
   poolStrategy: ProxyPoolStrategy;

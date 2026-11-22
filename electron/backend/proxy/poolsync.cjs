@@ -897,12 +897,12 @@ const SHARED_FORMAT = "agenthub-proxy-shared@1";
 // 同步过去会把另一台设备上按自身环境改过的端口与常开签到开关盖掉。
 // 超时与瞬时重试旋钮（firstByteBaseMs 等 / retrySameAccountCount）同属设备专属（网络环境不同），不同步。
 const SHARED_CONFIG_KEYS = ["modelAliases", "modelReverseAliases", "modelCustom",
-  "modelOverrides", "modelFallback", "disabledModels"];
+  "modelOverrides", "modelFallback", "disabledModels", "channelPriority", "modelChannelPriority"];
 /** 各键在本机配置里的形状：对端载荷按这个口径收，形状不符一律不写。
- *  config 里只有 disabledModels 是数组，其余是「模型 → 值」映射；形状写错下游必炸——
+ *  config 里 disabledModels / channelPriority 是数组，其余是「模型 → 值」映射；形状写错下游必炸——
  *  server.cjs 的 (settings.disabledModels || []).includes / (settings.modelAliases || {})[model]
  *  分别在禁用判定与别名解析的必经路径上，错了是所有对话请求 500/400。 */
-const SHARED_ARRAY_KEYS = new Set(["disabledModels"]);
+const SHARED_ARRAY_KEYS = new Set(["disabledModels", "channelPriority"]);
 const shapeOk = (v, wantArray) => (wantArray ? Array.isArray(v) : !!v && typeof v === "object" && !Array.isArray(v));
 
 /** 本机共享配置快照（Key 先本机解密再进加密包，与 token 同规矩：绝不明文上传） */

@@ -80,21 +80,26 @@ async function main() {
   assert(!/maxTries = 6 \* modelChain\.length/.test(srvFlat), "T0 预算算式不得回潮为 6 * modelChain.length 硬编码");
   assert(/normalizeChannelFailoverMax\(\s*settings\.channelFailoverMax\s*\)/.test(srvFlat), "T0 队列截断必须消费 normalizeChannelFailoverMax");
 
-  // ===== 假上游：trae / workbuddy_ai 两个渠道的 chatUrl 都指过来，mode 可切换 boom/ok =====
+  // ===== 假上游：trae / workbuddy_ai / raccoon 的 chatUrl 都指过来，mode 可切换 =====
   const http = require("node:http");
-  const hits = { trae: 0, wba: 0, wb: 0 };
-  const mode = { trae: "boom", wba: "ok", wb: "boom" };
+  const hits = { trae: 0, wba: 0, wb: 0, raccoon: 0 };
+  const mode = { trae: "boom", wba: "ok", wb: "boom", raccoon: "quota400" };
   const fake = http.createServer((req, res) => {
     const url = req.url || "";
     req.on("data", () => {});
     req.on("end", () => {
-      const channel = url.includes("/trae/") ? "trae" : url.includes("/wba/") ? "wba" : url.includes("/wb/") ? "wb" : "";
+      const channel = url.includes("/trae/") ? "trae" : url.includes("/wba/") ? "wba" : url.includes("/wb/") ? "wb" : url.includes("/raccoon/") ? "raccoon" : "";
       if (!channel) {
         res.writeHead(404);
         res.end();
         return;
       }
       hits[channel]++;
+      if (mode[channel] === "quota400") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end('{"error":{"code":"insufficient_points","message":"积分余额不足，请充值后重试","type":"invalid_request_error"},"raccoon_request_id":"test-quota"}');
+        return;
+      }
       if (mode[channel] === "gate400") {
         // 渠道身份校验拒绝（issue #78）：正文点名校验阶段与客户端身份
         res.writeHead(400, { "content-type": "application/json" });
@@ -142,6 +147,7 @@ async function main() {
   // 否则请求打到真实上游吃 401，fake 计数恒 0
   headersCfg.workbuddy_ai.consoleChatUrl = "";
   headersCfg.workbuddy_ai.chatUrl = "http://127.0.0.1:19532/wba/chat";
+  headersCfg.raccoon.chatUrl = "http://127.0.0.1:19532/raccoon/chat";
   fs.writeFileSync(headersPath, JSON.stringify(headersCfg, null, 2));
   rules.reload("headers.json");
 
@@ -438,6 +444,81 @@ async function main() {
       cfg.modelReverseAliases = {};
     } finally {
       adapters.ADAPTERS.catpaw = realCatPaw;
+    }
+  }
+
+  // ===== T11 小浣熊积分不足：上游用 HTTP 400 + insufficient_points，必须换号而非 fatal =====
+  {
+    const r1 = store.addAccount({ channel: "raccoon", uid: "fr-quota", name: "积分不足号", token: "r-token", source: "paste", expiresAt: Date.now() + 7200000 });
+    const r2 = store.addAccount({ channel: "raccoon", uid: "fr-good", name: "有积分号", token: "r-token-2", source: "paste", expiresAt: Date.now() + 7200000 });
+    try {
+      store.updateAccount(r1, { credits: 1000, creditsAt: Date.now() });
+      store.updateAccount(r2, { credits: 900, creditsAt: Date.now() });
+      store.updateKey(k.id, { route: "raccoon" });
+      cfg.routeStrategy = "fixed";
+      cfg.fixedChannel = "raccoon";
+      const realChat = adapters.ADAPTERS.raccoon.chat;
+      adapters.ADAPTERS.raccoon.chat = async (args) => {
+        if (args.account.id !== r2) return realChat.call(adapters.ADAPTERS.raccoon, args);
+        args.emit({ type: "delta", delta: { content: "RACCOON OK" } });
+        args.emit({ type: "finish", reason: "stop" });
+        return { status: 200 };
+      };
+      try {
+        const before = hits.raccoon;
+        rr = await call({ model: "raccoon-chat-ml-5-5", stream: false, messages: bodyMsg });
+        const text = await rr.text();
+        assert(rr.status === 200 && text.includes("RACCOON OK"), "T11 积分不足后应换号成功: " + rr.status + " " + text.slice(0, 200));
+        assert(hits.raccoon === before + 1, "T11 余额不足号只打一次上游: " + JSON.stringify(hits));
+        const exhausted = store.getAccount(r1);
+        assert(exhausted.status === "exhausted", "T11 余额不足号应标记积分耗尽: " + exhausted.status);
+        row = store.recentRequests(1)[0];
+        assert(row.channel === "raccoon", "T11 备号成功记账归小浣熊: " + row.channel);
+      } finally {
+        adapters.ADAPTERS.raccoon.chat = realChat;
+      }
+      // T11b 目录里**确认收费**的模型（真实号池的 raccoon 目录给 sn-deepseek-v4-1-flash 记了
+      // 倍率 0.25；内置默认目录只有 rate:null 的 raccoon-chat-ml-5-5，故这里写一份沙箱目录）：
+      // 402/insufficient_points 只能摘「这个模型」，不能把整号封到次日 04:00——否则同号的
+      // 免费模型也被连坐（issue #157 的语义在渠道级 credit 分类上同样成立）。
+      const catPath = path.join(rules.rulesDir(), "catalog.json");
+      const catBackup = fs.existsSync(catPath) ? fs.readFileSync(catPath, "utf8") : "";
+      const cat = JSON.parse(JSON.stringify(rules.get("catalog.json") || {}));
+      if (!cat.raccoon) cat.raccoon = { syncedAt: 0, models: [] };
+      cat.raccoon.models = (Array.isArray(cat.raccoon.models) ? cat.raccoon.models : []).filter(
+        (m) => String(m.id).toLowerCase() !== "sn-deepseek-v4-1-flash"
+      );
+      cat.raccoon.models.push({ id: "sn-deepseek-v4-1-flash", name: "sn-deepseek-v4-1-flash", rate: 0.25, capabilities: {}, contextLength: 0, maxOutputTokens: 0 });
+      fs.writeFileSync(catPath, JSON.stringify(cat, null, 2), "utf8");
+      rules.reload("catalog.json");
+      try {
+        store.updateAccount(r1, { status: "online", coolUntil: 0, coolReason: "" });
+        const realChat2 = adapters.ADAPTERS.raccoon.chat;
+        adapters.ADAPTERS.raccoon.chat = async (args) => {
+          if (args.account.id !== r2) return realChat2.call(adapters.ADAPTERS.raccoon, args);
+          args.emit({ type: "delta", delta: { content: "RACCOON OK 2" } });
+          args.emit({ type: "finish", reason: "stop" });
+          return { status: 200 };
+        };
+        try {
+          rr = await call({ model: "sn-deepseek-v4-1-flash", stream: false, messages: bodyMsg });
+          await rr.text();
+          const paidAcc = store.getAccount(r1);
+          assert(paidAcc.status === "online", "T11b 收费模型积分不足只摘模型，不得封整号: " + paidAcc.status);
+          assert(pool.isModelCooled(r1, "sn-deepseek-v4-1-flash"), "T11b 该号该模型应进模型级冷却");
+        } finally {
+          adapters.ADAPTERS.raccoon.chat = realChat2;
+        }
+      } finally {
+        if (catBackup) fs.writeFileSync(catPath, catBackup, "utf8");
+        else fs.rmSync(catPath, { force: true });
+        rules.reload("catalog.json");
+      }
+    } finally {
+      store.removeAccount(r1);
+      store.removeAccount(r2);
+      store.updateKey(k.id, { route: "auto" });
+      cfg.routeStrategy = "smart";
     }
   }
 

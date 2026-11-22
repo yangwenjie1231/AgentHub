@@ -219,7 +219,8 @@ function validate(input, existing) {
       extraBody: body.body,
       enabled,
       // 一律 round_robin：expire_first 按到期时间排序，提供商的 Key 没有到期概念（全 0），
-      // 结果恒选第一把，多 Key 轮转形同不存在。本期界面不开放改策略（号池页只迭代内置渠道）
+      // 结果恒选第一把，多 Key 轮转形同不存在。号池页把提供商的策略选择置灰并固定为本值
+      // （写路径 proxy_pool_strategy 里也做了同样的收紧，防止旧快照写进 expire_first）
       poolStrategy: input.poolStrategy ?? (existing && existing.poolStrategy) ?? "round_robin",
     },
   };

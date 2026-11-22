@@ -63,6 +63,10 @@ jobs:
           run_sbx tools/proxy-credits-expiry-selftest.cjs
           run_sbx tools/proxy-cost-route-selftest.cjs
           run_sbx tools/proxy-empty-pool-route-selftest.cjs
+          # 别名优先级链 + 显式渠道优先级（映射只改名、不收窄候选渠道）
+          run_sbx tools/proxy-alias-priority-selftest.cjs
+          # 自建提供商并入号池（Key 与内置账号同表、渠道视图可见、调度策略收紧为轮转）
+          run_sbx tools/proxy-pool-providers-selftest.cjs
           run_sbx tools/proxy-stats-rename-selftest.cjs
           # 新渠道（Accio 双区 / CodeArts / Loomy）纯函数自测：签名向量、协议翻译、SSE 首帧预读与流内错误
           run_sbx tools/proxy-channels-selftest.cjs

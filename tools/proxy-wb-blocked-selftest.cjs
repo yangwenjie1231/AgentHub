@@ -136,7 +136,11 @@ async function main() {
   });
   await T("T3 分类是渠道私有扩展点：其它渠道不得跟着变", () => {
     assert(typeof adapters.get("trae").classifyError !== "function", "trae 不应有 classifyError");
-    assert(typeof adapters.get("raccoon").classifyError !== "function", "raccoon 不应有 classifyError");
+    const raccoonClassify = adapters.get("raccoon").classifyError;
+    assert(typeof raccoonClassify === "function", "raccoon 应识别积分不足的 HTTP 400");
+    const quota = raccoonClassify({ status: 400, body: '{"error":{"code":"insufficient_points","message":"积分余额不足，请充值后重试"}}' });
+    assert(quota && quota.kind === "credit" && quota.switchable && quota.status === 402, "raccoon 余额不足应分类为可换号的积分耗尽");
+    assert(raccoonClassify({ status: 400, body: '{"error":{"code":"400","message":"不支持关闭思考"}}' }) === null, "raccoon 参数错误不应误判积分耗尽");
   });
 
   // ===== ② 探活 =====

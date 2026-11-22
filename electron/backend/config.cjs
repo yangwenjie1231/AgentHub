@@ -253,8 +253,13 @@ function defaultConfig() {
                                 // 可用环境变量 AGENTHUB_INCOGNITO_BROWSER 指定浏览器可执行文件路径
       disabledModels: [],       // 禁用的模型（请求直接 400 model_disabled，且不出现在 /v1/models）
       modelFallback: {},        // 模型 → 回退模型（旧版 per-model 配置，优先于全局回退）
-      modelAliases: {},         // 自定义模型映射：别名 → 目标模型 id（请求入口先解析再路由）
+      modelAliases: {},         // 自定义模型映射：别名 → 目标模型 id，或**有序目标数组**（优先级链，逐个尝试；
+                                // 旧写法单个字符串=单目标，行为不变）。映射只改名，不减少候选渠道：
+                                // 每个目标的渠道候选仍取 modelOwners 全量，顺序看下面的渠道优先级
       modelReverseAliases: {},  // 反向模型映射：统一请求名 → { [channelId]: 渠道实际模型名 }
+      channelPriority: [],      // 显式渠道优先级（渠道 id 数组，靠前优先）：多源重叠时决定主渠道与备选顺序；
+                                // 空数组 = 沿用 routeOrder 打分（默认，行为与引入前一致）。未列出的渠道排最后
+      modelChannelPriority: {}, // 模型 → 渠道优先级数组（模型级覆盖，优先于 channelPriority）
       modelCustom: {},          // 模型自定义参数覆盖：modelId → { contextLength?, maxOutputTokens?, reasoningEffort? }
       autoFallbackEnabled: true, // 不可用时自动切换模型（统一设置，默认开）
       fallbackModel: "",        // 全局统一回退模型（模型未知/号池耗尽时自动切换）

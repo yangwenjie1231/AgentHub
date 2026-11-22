@@ -71,6 +71,8 @@ const defaultConfig: AppConfig = {
     modelFallback: {},
     modelAliases: {},
     modelReverseAliases: {},
+    channelPriority: [],
+    modelChannelPriority: {},
     modelCustom: {},
     autoFallbackEnabled: true,
     checkinAutoRules: {},
