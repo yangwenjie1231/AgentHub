@@ -96,20 +96,29 @@ function emitRequestThrottled() {
   }, 2000);
 }
 
+/** 模型级配置的查表：先按**当前生效模型名**，再按**客户端请求名**（别名）。
+ *  为什么必须两把都查：别名解析之后路由用的是目标模型名，而用户在「模型目录 / 渠道优先级」页
+ *  填的键往往是他在客户端里用的那个名字（也就是别名）。只按目标名查，会让用户明明填过的
+ *  「渠道覆盖 / 模型级优先级 / 模型回退」静默失效——配了却一点作用都没有，还查不出原因。 */
+function lookupByModel(map, model, aliasName) {
+  if (!map || typeof map !== "object") return undefined;
+  if (Object.prototype.hasOwnProperty.call(map, model)) return map[model];
+  const lower = String(model || "").toLowerCase();
+  for (const [k, v] of Object.entries(map)) if (k.toLowerCase() === lower) return v;
+  const alias = String(aliasName || "").toLowerCase();
+  if (!alias) return undefined;
+  for (const [k, v] of Object.entries(map)) if (k.toLowerCase() === alias) return v;
+  return undefined;
+}
+
 /** 模型级配置里点名的渠道（大小写不敏感）。自建提供商也会作为值出现——
  *  这就是「渠道覆盖 / 模型级覆盖」里选中提供商后允许它参与该模型路由的开关。 */
-function explicitChannelsFor(model, settings) {
+function explicitChannelsFor(model, settings, aliasName) {
   const out = new Set();
-  const lower = String(model || "").toLowerCase();
-  const ov = settings.modelOverrides || {};
-  for (const [k, v] of Object.entries(ov)) {
-    if (k.toLowerCase() === lower && typeof v === "string" && v) out.add(v.toLowerCase());
-  }
-  const prioMap = settings.modelChannelPriority || {};
-  for (const [k, v] of Object.entries(prioMap)) {
-    if (k.toLowerCase() !== lower || !Array.isArray(v)) continue;
-    for (const c of v) if (c) out.add(String(c).toLowerCase());
-  }
+  const add = (v) => { if (typeof v === "string" && v) out.add(v.toLowerCase()); };
+  add(lookupByModel(settings.modelOverrides, model, aliasName));
+  const prio = lookupByModel(settings.modelChannelPriority, model, aliasName);
+  if (Array.isArray(prio)) for (const c of prio) if (c) out.add(String(c).toLowerCase());
   return out;
 }
 
@@ -117,9 +126,9 @@ function explicitChannelsFor(model, settings) {
  *  提供商默认不参与裸名竞争（防静默遮蔽，见 provider.findUniqueByBareModel）；
  *  只有在「模型目录 · 渠道覆盖」或「渠道优先级 · 模型级覆盖」里点了它的名字，才把它拉进
  *  该模型的候选集合。这样默认行为不变（内置优先、歧义不猜），而自建提供商可以被显式钉死/排序。 */
-function modelOwnersFor(model, settings) {
+function modelOwnersFor(model, settings, aliasName) {
   const owners = adapters.modelOwners(model, settings);
-  const explicit = explicitChannelsFor(model, settings);
+  const explicit = explicitChannelsFor(model, settings, aliasName);
   if (!explicit.size) return owners;
   for (const id of provider.ownersOf(model)) {
     if (!explicit.has(String(id).toLowerCase())) continue;
@@ -132,12 +141,12 @@ function modelOwnersFor(model, settings) {
 /** 渠道选择：提供商前缀直达 → 单源强制 → per-model 覆盖 → 打分（健康度×余额）/ 指定渠道优先。
  *  关闭的渠道（上游启闭）不参与：modelOwners 已过滤（单源 → 空 → 400），
  *  key.route 指到关闭渠道按 auto 走（钉死的渠道被关后不能把请求带进死胡同） */
-function resolveChannel(key, model, settings) {
+function resolveChannel(key, model, settings, aliasName) {
   // `slug/model` 前缀直达提供商。这里只交出渠道，不改模型名——上游真名由适配器的 upstreamFor
   // 剥前缀再映射，与内置适配器「收到客户端模型名、自己改写」的契约一致，调度层不需要第二套命名口径。
   const slug = provider.parseModelRef(model);
   if (slug) return { channel: slug };
-  const owners = modelOwnersFor(model, settings);
+  const owners = modelOwnersFor(model, settings, aliasName);
   if (owners.length === 1) return { channel: owners[0] }; // 模型仅存在于单渠道目录 → 强制
   if (key.route !== "auto" && adapters.channelOn(key.route, settings)) {
     // 虚拟统一名不能透传给未配置映射的渠道；非虚拟模型保留「指定渠道透传试错」的既有语义。
@@ -145,13 +154,13 @@ function resolveChannel(key, model, settings) {
     if (!adapters.reverseAliasEntry(model, settings)) return { channel: key.route };
   }
   if (owners.length > 1) {
-    const ov = (settings.modelOverrides || {})[model];
+    const ov = lookupByModel(settings.modelOverrides, model, aliasName);
     if (ov && owners.includes(ov)) return { channel: ov };
     if (settings.routeStrategy === "fixed" && owners.includes(settings.fixedChannel)) return { channel: settings.fixedChannel };
     // 显式渠道优先级表：配了就在多源重叠时按表取主渠道（未列出的渠道仍进备选队列）；
     // 没配时走原打分/成本档（pickByOrder），行为不变
-    if (channelPriorityOf(model, settings).length) {
-      return { channel: sortChannelsForModel(owners, model, settings, routeOrderOf(key, settings))[0] };
+    if (channelPriorityOf(model, settings, aliasName).length) {
+      return { channel: sortChannelsForModel(owners, model, settings, routeOrderOf(key, settings), true, aliasName)[0] };
     }
     return { channel: pickByOrder(routeOrderOf(key, settings), owners, tierGroups()) };
   }
@@ -397,15 +406,8 @@ function aliasTargetsOf(settings, requestedModel) {
  * （空数组 = 完全沿用原打分/成本档排序，不引入新行为）。
  * 模型级 key 先精确匹配再大小写不敏感，与 disabledModels 的比较口径一致。
  */
-function channelPriorityOf(model, settings) {
-  const map = settings.modelChannelPriority || {};
-  let list = map[model];
-  if (!Array.isArray(list)) {
-    const lower = String(model || "").toLowerCase();
-    for (const [k, v] of Object.entries(map)) {
-      if (k.toLowerCase() === lower && Array.isArray(v)) { list = v; break; }
-    }
-  }
+function channelPriorityOf(model, settings, aliasName) {
+  let list = lookupByModel(settings.modelChannelPriority, model, aliasName);
   if (!Array.isArray(list) || !list.length) list = settings.channelPriority;
   return (Array.isArray(list) ? list : [])
     .map((s) => String(s || "").trim().toLowerCase())
@@ -423,8 +425,8 @@ function priorityRank(prio, channel) {
  * 没配优先级表时**直接返回原比较器结果**（逐字节等价于旧行为，不引入新状态）。
  * @param {boolean} [usableFirst] 是否把「此刻真能出请求」当第一键；请求路径要，展示/选择可不要
  */
-function sortChannelsForModel(list, model, settings, order, usableFirst) {
-  const prio = channelPriorityOf(model, settings);
+function sortChannelsForModel(list, model, settings, order, usableFirst, aliasName) {
+  const prio = channelPriorityOf(model, settings, aliasName);
   if (!prio.length) return [...list].sort(cmpByOrder(order, tierGroups()));
   const memo = new Map();
   const usableOf = (ch) => {
@@ -1028,12 +1030,26 @@ async function handleChat(req, res, settings, surface, convNotes) {
     record({ status: 400, error: "model disabled" });
     return sink.endErr(400, `模型 "${actualModel}" 已被禁用（模型目录页可恢复）`, "invalid_request_error", "model_disabled");
   }
-  // 模型回退链（多模型自动切换）：别名链（按优先级）→ 回退模型（单跳防循环）。
+  // 模型回退链（多模型自动切换）：别名链（按优先级）→ **原名兜底** → 回退模型（单跳防循环）。
   // 触发时机：① 模型不在任何渠道目录（unknown）；② 渠道号池全部不可用（耗尽/冷却）。
   // per-model 覆盖（旧配置兼容）优先，否则用全局统一回退模型（autoFallbackEnabled !== false 且已配置）。
   // 上游用实际命中模型转发，客户端响应的 model 字段保持请求值（契约不变）
   const modelChain = [...enabledChain];
-  const perModel = (settings.modelFallback || {})[actualModel];
+  // 原名兜底（proxy.aliasNativeFallback，默认开）：别名把请求改到一个**被钉死的目标**时
+  //（典型是 `slug/模型` 这种直达写法），目标渠道一旦降级，全链就只剩它一个候选、直接 503。
+  // 而客户端的那个名字往往在内置渠道里也有同名模型（例如 deepseek-v4.1-flash 在 trae/workbuddy 都有）。
+  // 这里把原名作为**最后一跳**补进链尾，让「映射目标挂了」仍能退回原生渠道，而不是整个请求失败。
+  // 判定条件严格，默认行为基本不变：仅当请求名确实有渠道归属、未被禁用、且不在链上时才追加。
+  if (
+    aliasTargets.length &&
+    settings.aliasNativeFallback !== false &&
+    !modelChain.some((m) => m.toLowerCase() === requestedModel.toLowerCase()) &&
+    !disabledSet.has(requestedModel.toLowerCase()) &&
+    resolveChannel(key, requestedModel, settings).channel
+  ) {
+    modelChain.push(requestedModel);
+  }
+  const perModel = lookupByModel(settings.modelFallback, actualModel, requestedModel);
   const globalFb = settings.autoFallbackEnabled === false ? "" : String(settings.fallbackModel || "");
   const fallback = perModel || globalFb;
   // 回退模型被禁用 / 已在链上 / 就是请求名时不入链（切过去也是 400 或空转），口径同上（大小写不敏感）
@@ -1048,9 +1064,9 @@ async function handleChat(req, res, settings, surface, convNotes) {
 
   // 链上每个模型都必须真能命中渠道才继续；**全链**都不可路由才提前给可操作文案（issue #90/#117）。
   // 不能只检查链首：别名链的第一个目标下架、第二个仍可用时，链首 400 会把可用目标挡在门外。
-  const resolvedMain = resolveChannel(key, modelChain[0], settings);
+  const resolvedMain = resolveChannel(key, modelChain[0], settings, requestedModel);
   const anyResolvable = !!resolvedMain.channel ||
-    modelChain.slice(1).some((m) => !!resolveChannel(key, m, settings).channel);
+    modelChain.slice(1).some((m) => !!resolveChannel(key, m, settings, requestedModel).channel);
   if (!anyResolvable) {
     const hint = adapters.listableModels(settings).map((m) => m.id).join(", ");
     // 文案区分「渠道被上游启闭关闭」与「模型真不存在」（issue #90）：
@@ -1190,10 +1206,12 @@ async function handleChat(req, res, settings, surface, convNotes) {
     let lastErr = null;
     let fatalErr = null;
     let usedModel = actualModel;
+    // 本次是否靠「原名兜底」这一跳成功（映射目标全挂后回到原生渠道）：只影响记账留痕
     // 成功收尾的 record() 在模型回退链之外，读不到链内声明的 targetModel；这里在链外承接
     // 「真正发给上游的模型名」供 record 记 rev→ 归因。链路一漏，每个成功请求都会在记账时抛
     // ReferenceError，被外层 catch 落成 502/0 token 的假流水（v1.30.0 起曾如此）。
     let usedTargetModel = actualModel;
+    let usedNativeFallback = false;
     // 适配器内部改写后的「实际转发名」（Cline 短名补本池前缀）：**仅**用于记账 rev→ 归因。
     // 不能覆盖 usedTargetModel——后者还喂 pool.noteSuccess，其键须与 applyCool 的 targetModel
     // 同口径，否则「成功清负缓存」与「失败落冷却」会键不一致、负缓存残留
@@ -1218,18 +1236,24 @@ async function handleChat(req, res, settings, surface, convNotes) {
     for (const chainModel of modelChain) {
       if (done || fatalErr) break;
       if (upstreamTries >= maxTries) break; // 上游尝试预算用尽：不再开新渠道/新模型
-      const resolved = resolveChannel(key, chainModel, settings);
+      const resolved = resolveChannel(key, chainModel, settings, requestedModel);
       if (!resolved.channel) {
         lastErr = Object.assign(new Error(`模型 "${chainModel}" 不在任何渠道目录中`), { status: 400 });
         continue; // 未知模型 → 尝试回退模型
       }
       usedModel = chainModel;
-      if (chainModel !== requestedModel) {
-        // 明示「模型被切换」（issue #90 的可观测性）：别名链的后续目标与全局回退都算，但标签要能分辨。
-        // 非流式用响应头；流式头已冲刷，改发 SSE 注释帧（冒号开头，客户端按规范忽略，抓包/代理可见）
-        const why = aliasChain.includes(chainModel) ? "alias" : "fallback";
-        try { res.setHeader("x-agenthub-fallback", `${why} ${requestedModel} -> ${chainModel}`); } catch { /* 头已发出时忽略 */ }
-        sink.comment(`${why} ${requestedModel} -> ${chainModel}`);
+      // 原名兜底这一跳：模型名与请求名相同，但它是「映射目标全挂后」才用上的，
+      // 必须留痕——否则流水里只是一条看不出异常的绿 200，没人知道这次没走映射。
+      const nativeFallbackHere = aliasTargets.length > 0 && chainModel === requestedModel;
+      if (nativeFallbackHere) usedNativeFallback = true;
+      if (chainModel !== requestedModel || nativeFallbackHere) {
+        // 明示「模型被切换」（issue #90 的可观测性）：别名链的后续目标、原名兜底与全局回退都算，
+        // 但标签要能分辨。非流式用响应头；流式头已冲刷，改发 SSE 注释帧
+        //（冒号开头，客户端按规范忽略，抓包/代理可见）
+        const why = nativeFallbackHere ? "alias-fallback" : aliasChain.includes(chainModel) ? "alias" : "fallback";
+        const from = nativeFallbackHere ? actualModel : requestedModel;
+        try { res.setHeader("x-agenthub-fallback", `${why} ${from} -> ${chainModel}`); } catch { /* 头已发出时忽略 */ }
+        sink.comment(`${why} ${from} -> ${chainModel}`);
       }
       // ===== 渠道候选队列（跨渠道故障转移）：主渠道尊重全部现有路由语义（单源强制 /
       // key.route / per-model 覆盖 / fixed / 生效档排序），备选 = 拥有该模型的其余渠道按
@@ -1238,8 +1262,8 @@ async function handleChat(req, res, settings, surface, convNotes) {
       //（模型目录的物理边界，靠回退模型兜底）。
       // 备选渠道的先后按渠道优先级表（主渠道已在 resolveChannel 里按同一张表选过；
       // key.route / modelOverrides / fixed 这类显式钉死仍优先）。可用性仍是第一键，issue #86
-      const owners = modelOwnersFor(chainModel, settings).filter((c) => c !== resolved.channel);
-      const orderedOwners = sortChannelsForModel(owners, chainModel, settings, routeOrderOf(key, settings));
+      const owners = modelOwnersFor(chainModel, settings, requestedModel).filter((c) => c !== resolved.channel);
+      const orderedOwners = sortChannelsForModel(owners, chainModel, settings, routeOrderOf(key, settings), true, requestedModel);
       // Key 白名单过滤：allowedChannels 非空时，候选队列只留白名单内的渠道（主渠道 + 备选一起过）
       let queue = [resolved.channel, ...orderedOwners];
       if (keyAllowedChannels.length) {
@@ -1655,7 +1679,8 @@ async function handleChat(req, res, settings, surface, convNotes) {
       // 记账轨迹：别名 / 跨渠道 failover / 模型回退 / 反向映射可同时发生，改为拼接而非互斥三目。
       // 别名链里的任一目标命中都记 alias→（而不是把链上第 2 个目标误记成 fallback）
       const errParts = [];
-      if (usedModel !== requestedModel) {
+      if (usedNativeFallback) errParts.push("alias-fallback→" + usedModel);
+      else if (usedModel !== requestedModel) {
         errParts.push((aliasChain.includes(usedModel) ? "alias→" : "fallback→") + usedModel);
       }
       if (failoverFrom) errParts.push(`failover:${failoverFrom}→${usageRow.channel}`);

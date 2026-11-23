@@ -356,6 +356,13 @@ async function removeAlias(from: string) {
   await persist(`已移除映射 ${from}`);
 }
 
+/** 原名兜底开关：别名目标全挂时是否退回「请求原名」的原生渠道 */
+async function toggleAliasNativeFallback() {
+  const next = app.config.proxy.aliasNativeFallback === false;
+  app.config.proxy.aliasNativeFallback = next;
+  await persist(next ? "已开启：映射目标全不可用时退回原名渠道" : "已关闭：映射目标全不可用时直接报错");
+}
+
 // ===== 渠道优先级：全局默认顺序 + 模型级覆盖（顺序即优先级，未列出的渠道按打分垫底） =====
 const globalPriority = ref<string[]>([]);
 const globalPick = ref("");
@@ -771,6 +778,24 @@ onMounted(async () => {
         </div>
         <div v-else class="set-desc" style="margin-top: 8px; color: var(--text-3)">
           暂无映射 —— 例如把 gpt-4o 映射到 kimi-k3，客户端按 gpt-4o 请求即自动走 kimi-k3
+        </div>
+        <!-- 原名兜底：别名目标全挂时退回请求原名的原生渠道，避免「映射目标一降级就整个 503」 -->
+        <div class="switch-row" style="margin-top: 14px; padding-bottom: 2px">
+          <div class="s-left">
+            <div class="prio-title" style="margin: 0 0 2px">目标全不可用时退回原名渠道</div>
+            <div class="set-desc">
+              别名把请求钉到单个目标（例如直达某个提供商的 <span class="mono">slug/模型</span>）时，目标渠道一旦降级就只剩它一个候选、直接 503。
+              开启后会在链尾补一次「请求原名」的原生渠道（例如 deepseek-v4.1-flash 在 Trae / WorkBuddy 上也有），失败才报错。
+              关掉即严格保持「映射只改名、绝不碰原名渠道」。
+            </div>
+          </div>
+          <div
+            class="switch"
+            :class="{ on: app.config.proxy.aliasNativeFallback !== false }"
+            role="switch"
+            :aria-checked="app.config.proxy.aliasNativeFallback !== false"
+            @click="toggleAliasNativeFallback"
+          ></div>
         </div>
       </div>
 

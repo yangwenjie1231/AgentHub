@@ -209,6 +209,8 @@ API keys of custom providers live in the same pool: they appear next to built-in
 
 Once you name a custom provider in **Model catalog → Channel override** or **Channel priority → per-model override**, it joins the candidate set for that same-named model (built-in channels still win by default, and ambiguous bare names are never guessed). Requests are forwarded with the provider's upstream model name while the client keeps seeing the requested name.
 
+When an alias pins a request to a single target (typically the `slug/model` direct form), that channel is the only candidate, so a degradation there used to mean an immediate 503. Aliases therefore default to **native fallback**: after every target is exhausted, the original requested name is retried against its native channels (e.g. `deepseek-v4.1-flash` also exists on Trae / WorkBuddy), and only then does the request fail. Hits are marked `alias-fallback→` in the response header and usage note. Turn the switch off on that page to keep the strict "aliases only rename" semantics.
+
 > **About the two Cline channels (Free / Pass)**
 >
 > - Cline is a **standard OpenAI-compatible upstream** (`api.cline.bot`) with no signing and no desktop dependency: device authorization needs one confirmation click in the browser and credentials renew themselves (the access token rotates hourly).

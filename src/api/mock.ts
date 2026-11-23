@@ -79,6 +79,7 @@ function defaultConfig(): AppConfig {
       modelReverseAliases: {},
       channelPriority: [],
       modelChannelPriority: {},
+      aliasNativeFallback: true,
       modelCustom: {},
       autoFallbackEnabled: true,
       fallbackModel: "glm-5.2",

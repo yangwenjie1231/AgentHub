@@ -347,6 +347,9 @@ export interface ProxyConfig {
   channelPriority: string[];
   /** 模型 → 渠道优先级数组（模型级覆盖，优先于 channelPriority） */
   modelChannelPriority: Record<string, string[]>;
+  /** 别名目标全不可用时，是否退回「请求原名」的原生渠道再试一次（默认 true）。
+   *  关掉即恢复「映射只改名、绝不碰原名渠道」的严格语义 */
+  aliasNativeFallback?: boolean;
   /** 模型参数自定义覆盖：modelId → 自定义参数（上下文长度、最大输出、思考强度） */
   modelCustom: Record<string, ModelCustomEntry>;
   /** 不可用时自动切换模型（统一设置，默认开）：模型未知或号池耗尽时切到 fallbackModel */

@@ -260,6 +260,11 @@ function defaultConfig() {
       channelPriority: [],      // 显式渠道优先级（渠道 id 数组，靠前优先）：多源重叠时决定主渠道与备选顺序；
                                 // 空数组 = 沿用 routeOrder 打分（默认，行为与引入前一致）。未列出的渠道排最后
       modelChannelPriority: {}, // 模型 → 渠道优先级数组（模型级覆盖，优先于 channelPriority）
+      aliasNativeFallback: true, // 别名目标全不可用时，是否退回「请求原名」的原生渠道再试一次。
+                                // 默认开：别名把请求钉到单个目标（如 `slug/模型` 直达）时，目标渠道一旦降级，
+                                // 全链只剩它一个候选、直接 503；而原名往往在内置渠道里也有同名模型。
+                                // 关掉即恢复「映射只改名、绝不碰原名渠道」的严格语义（映射到更便宜的渠道时
+                                // 想避免意外回落到内置渠道，可关）。
       modelCustom: {},          // 模型自定义参数覆盖：modelId → { contextLength?, maxOutputTokens?, reasoningEffort? }
       autoFallbackEnabled: true, // 不可用时自动切换模型（统一设置，默认开）
       fallbackModel: "",        // 全局统一回退模型（模型未知/号池耗尽时自动切换）

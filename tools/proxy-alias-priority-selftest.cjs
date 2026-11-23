@@ -72,6 +72,24 @@ ok("全局表里的空串被剔除", same(server.channelPriorityOf("x", { channe
 ok("priorityRank：表内按位次", server.priorityRank(["trae", "zcode"], "zcode") === 1);
 ok("priorityRank：未列出统一排在表尾", server.priorityRank(["trae", "zcode"], "lobster") === 2);
 
+// ===== 2.1 模型级配置按「请求名（别名）」查表（回归：配了却静默失效）=====
+// 现场：用户把 modelOverrides / modelChannelPriority 的键写成客户端用的别名（deepseek-v4.1-flash），
+// 而路由用的是解析后的目标名（fandai2/cn:deepseek-v4-flash）→ 只按目标名查，用户配的东西全成死配置。
+console.log("2.1 模型级配置按请求名查表");
+const aliasKeyed = {
+  channelPriority: [],
+  modelChannelPriority: { "my-alias": ["zcode"] },
+  modelOverrides: { "my-alias": "lobster" },
+};
+ok("目标名查不到时回落请求名（渠道优先级）",
+  same(server.channelPriorityOf("vendor/target-model", aliasKeyed, "my-alias"), ["zcode"]));
+ok("目标名自己的配置优先于请求名",
+  same(server.channelPriorityOf("t2", { ...aliasKeyed, modelChannelPriority: { ...aliasKeyed.modelChannelPriority, t2: ["trae"] } }, "my-alias"), ["trae"]));
+ok("请求名里的渠道覆盖能查到（explicitChannelsFor）",
+  [...server.explicitChannelsFor("vendor/target-model", aliasKeyed, "my-alias")].includes("lobster"));
+ok("没传请求名时行为不变（只按模型名）",
+  server.explicitChannelsFor("vendor/target-model", aliasKeyed).size === 0);
+
 // ===== 3. 候选排序（usableFirst=false：纯排序，不查号池）=====
 console.log("3. 候选排序");
 const all = ["lobster", "trae", "zcode", "catpaw"];
@@ -127,6 +145,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const rules = require("../electron/backend/proxy/rules.cjs");
+const provider = require("../electron/backend/proxy/provider.cjs");
 rules.init();
 
 const hits = { trae: 0, wb: 0 };
@@ -239,6 +258,48 @@ const main = async () => {
     r = await call("my-alias");
     const body5 = await r.json();
     ok("别名链目标被禁用 → 400 model_disabled", r.status === 400 && /model_disabled/.test(JSON.stringify(body5)));
+
+    // ===== 6. 原名兜底（回归：映射目标渠道降级后整个请求 503，不会退回原生渠道）=====
+    // 现场复刻：别名把请求钉到 `slug/模型` 直达写法，该提供商不可达（连接被拒），
+    // 而请求原名 alias-target 在内置 trae/workbuddy 上也有 —— 应当退回原生渠道而不是 503。
+    console.log("6. 原名兜底");
+    cfg.disabledModels = [];
+    cfg.fallbackModel = "";
+    const dead = provider.create({
+      id: "deadrelay", display: "不可达中转站", baseUrl: "http://127.0.0.1:19599/v1",
+      models: ["whatever"],
+    });
+    ok("建一个不可达提供商", dead.ok);
+    provider.addKey("deadrelay", { key: "sk-dead" });
+    // 请求名必须**本身是真实模型**（alias-target 在 trae/workbuddy 上都有）——这正是线上现场：
+    // 用户用 deepseek-v4.1-flash 请求，别名把它钉到某提供商的 slug 直达写法。
+    // 虚拟名（如 my-alias）没有原生归属，按设计不会加兜底，见下一组断言。
+    cfg.modelAliases = { "alias-target": ["deadrelay/whatever"] };
+    cfg.aliasNativeFallback = true;
+    cfg.retrySameAccountCount = 0; // 别为这条断言多等 1s 重发
+
+    const traeBefore = hits.trae;
+    r = await call("alias-target");
+    j = await r.json();
+    ok("目标渠道不可达时退回原名原生渠道（不是 503）", r.status === 200, `${r.status} ${JSON.stringify(j).slice(0, 200)}`);
+    ok("确实打到了内置 trae", hits.trae === traeBefore + 1);
+    ok("响应 model 仍保持请求值", j.model === "alias-target");
+    row = store.recentRequests(1)[0];
+    ok("流水标 alias-fallback→（否则这条 200 看不出没走映射）", /alias-fallback→alias-target/.test(row.error || ""), row.error);
+    ok("响应头明示 alias-fallback", /alias-fallback/.test(r.headers.get("x-agenthub-fallback") || ""));
+
+    // 关掉开关 → 严格「只改名」：同一场景必须直接失败，绝不碰原名渠道
+    cfg.aliasNativeFallback = false;
+    const traeBefore2 = hits.trae;
+    r = await call("alias-target");
+    ok("关闭原名兜底后不再退回原生渠道（非 200）", r.status !== 200, String(r.status));
+    ok("关闭后零原生渠道请求", hits.trae === traeBefore2);
+
+    // 虚拟别名（请求名本身不是任何渠道的模型）不享受兜底：否则「映射到一个名字」会被当成模型名去打上游
+    cfg.aliasNativeFallback = true;
+    cfg.modelAliases = { "pure-virtual-name": ["deadrelay/whatever"] };
+    r = await call("pure-virtual-name");
+    ok("虚拟别名不做原名兜底（非 200）", r.status !== 200, String(r.status));
   } finally {
     await server.stopAsync().catch(() => {});
     fake.close();
