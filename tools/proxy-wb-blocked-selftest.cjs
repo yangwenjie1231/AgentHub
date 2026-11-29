@@ -111,9 +111,13 @@ async function main() {
   const wbAi = adapters.get("workbuddy_ai");
 
   // ===== ① 渠道级分类 =====
-  await T("T1 11140（code 通道 / body 通道 / 文案通道）都判 account_blocked，可换号", () => {
+  // ⚠ 2026-11-29 判据收紧：11140 这个 code **同时承载两种语义**（账号封禁 / 模型级限流），
+  // 依据 misakano7545/workbuddy2api-panel 的 client.go 注释与 yreidev 的 official-client.md：
+  //   「11140 不能按 code 判定：该 code 也承载模型级限流文案，那种场景必须保持 ErrSoftRate」
+  // 故现在必须「code + request illegal 文案」双判；裸 code（无文案）无法区分，交给通用分类。
+  await T("T1 11140（带 request illegal 文案）判 account_blocked，可换号", () => {
     for (const e of [
-      { code: 11140 },
+      { code: 11140, message: "request illegal" },
       { status: 403, body: BLOCKED_BODY },
       { status: 403, message: `上游 HTTP 403：${BLOCKED_BODY.slice(0, 120)}` },
       { status: 403, body: '{"code":11140,"msg":"request illegal"}' },
@@ -122,6 +126,13 @@ async function main() {
       assert(cls && cls.kind === "account_blocked", `应判 account_blocked：${JSON.stringify(e).slice(0, 80)}`);
       assert(cls.switchable === true && cls.status === 403, "account_blocked 必须可换号且状态码 403");
     }
+  });
+  await T("T1b 裸 code 11140（无文案）不判封号；限流文案的 11140 也不判封号", () => {
+    // 裸码：无法区分封号 / 限流 → 交通用分类（宁可少罚，也不误封好号）
+    assert(wbAi.classifyError({ code: 11140 }) === null, "裸 code 11140 不得判封号");
+    // 限流形态：同一个 code，文案是 rate-limiting → 必须按限流处理
+    assert(wbAi.classifyError({ status: 429, code: 11140, body: '{"code":11140,"msg":"The model provider is rate-limiting requests."}' }) === null,
+      "限流形态的 11140 不得判封号");
   });
   await T("T2 其它错误不误判（5xx / 普通 403 / 11128 / 11102）", () => {
     for (const e of [

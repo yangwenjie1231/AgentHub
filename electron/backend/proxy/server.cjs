@@ -1233,6 +1233,15 @@ async function handleChat(req, res, settings, surface, convNotes) {
     // 本请求是否已有账号撞上 11140 并因此停止在该渠道换号。它**不是** fatal：
     // 换渠道安全（不同渠道 = 不同上游域/账号体系），只跳出当前渠道继续走备选
     let blockedHoldOut = false;
+    // ===== 大请求轮换（11140 封号画像防御）=====
+    // 只对 WorkBuddy 双区有意义：社区实测封号前请求集中在 58.6 万~70 万 token，本仓库实测
+    // 4 个 AI 号最大 70 万~89 万。其它渠道不受这条画像影响，不启用（免得白白限制好渠道）。
+    // 估算用入站 body 的 messages 规模（与 estInputTokens 同口径），大请求发了之后标记
+    // 该账号×模型一段时间内优先换号。
+    const largeReqLimit = Number(settings.largeRequestTokens) > 0 ? Number(settings.largeRequestTokens) : 0;
+    const largeRequestHoldMs = Number(settings.largeRequestCooldownMs) > 0 ? Number(settings.largeRequestCooldownMs) : 0;
+    const estForLarge = largeReqLimit > 0 ? estInputTokens() : 0;
+    const isLargeRequest = largeReqLimit > 0 && estForLarge >= largeReqLimit;
     for (const chainModel of modelChain) {
       if (done || fatalErr) break;
       if (upstreamTries >= maxTries) break; // 上游尝试预算用尽：不再开新渠道/新模型
@@ -1378,6 +1387,17 @@ async function handleChat(req, res, settings, surface, convNotes) {
             attempt--;
             continue;
           }
+          // 大请求轮换（11140 封号画像的主要诱因）：本条 prompt 估算超阈值时，跳过刚刚
+          // 已经吃过大请求的账号×模型，让下一条大请求落到别的号——避免「同一个号连续吃
+          // 70 万 token」这个上游明确盯的特征（community #387：封号前请求 58.6 万~60.7 万）。
+          // 只跳过、不罚号；全部账号都刚发过大请求时自然放行（pickAccount 外面这层会 continue，
+          // 靠 tried 集合推进，不会死循环）。
+          if (isLargeRequest && largeRequestHoldMs > 0 && pool.isLargeRequestHeld(acc.id, targetModel)) {
+            lastErr = Object.assign(new Error(`大请求刚由该账号发出（${Math.round(largeRequestHoldMs / 1000)}s 内优先换号）`), { status: 429 });
+            modelCooledSkips++;
+            attempt--;
+            continue;
+          }
           // 账号名进轨迹（去重）：用户据此确认「用的到底是哪个号」，不再被渠道名误导。
           // 必须在负缓存跳过之后收集——被模型级负缓存跳过的账号根本没发请求，
           // 记进「实际用过的账号」会让轨迹失真（用户以为它在跑，实际它在冷却）
@@ -1505,6 +1525,16 @@ async function handleChat(req, res, settings, surface, convNotes) {
             }
             done = true;
             markAttempt("ok");
+            // 大请求成功发出 → 标记该账号×模型，让下一条大请求优先换号（不罚号、不落库）
+            if (isLargeRequest && largeRequestHoldMs > 0 && /^workbuddy/.test(chan)) {
+              pool.holdLargeRequest(acc.id, targetModel, Date.now() + largeRequestHoldMs);
+              oplog.log(
+                "info",
+                "大请求轮换",
+                `本请求约 ${estForLarge} token（≥${largeReqLimit}），${String(Math.round(largeRequestHoldMs / 1000))}s 内该账号不再接大请求（防 11140 封号画像）`,
+                { channel: chan, target: acc.name }
+              );
+            }
             if (chan !== primaryChannel) failoverFrom = primaryChannel; // 记账轨迹：实际走的是备选渠道
           } catch (e) {
             lastErr = e;

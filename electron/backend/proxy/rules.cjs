@@ -269,22 +269,23 @@ const DEFAULTS = {
       // chat 出站 Origin/Referer 基域（originRefererFor 实证 CN=codebuddy.cn）
       origin: "https://www.codebuddy.cn",
       // 官方桌面端指纹（逆向实证）：三段式 UA 与 IDE 归属头组，少一项都可能被风控判为网关
-      // 版本对齐**官方更新接口实测**（2026-11-10：copilot.tencent.com/v2/update?
-      // platform=workbuddy-win32-x64-user → 5.9.3.42398134）：
-      //   旧值 5.5.6 落后三年小版本；上游按客户端身份做渠道校验（11128
-      //   "Illegal API invocation from an unapproved channel"），版本过旧会被判非官方客户端。
-      // CLI 段沿用官方 npm 包当前版本（@tencent-ai/codebuddy-code 2.182.0，2026-11-09）。
-      clientVersion: "5.9.3",
-      cliVersion: "2.182.0",
-      userAgent: "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.182.0",
-      billingUA: "WorkBuddy/5.9.3",
+      // 版本对齐**官方更新接口实测**（2026-11-29：copilot.tencent.com/v2/update?
+      // platform=workbuddy-win32-x64-user → 5.11.3.43806934），内置 CLI **2.176.0**。
+      // ⚠ CLI 段必须用安装包内置版本，不要用 npm 最新版（理由见 workbuddy_ai 段注释）。
+      clientVersion: "5.11.3",
+      cliVersion: "2.176.0",
+      userAgent: "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
+      billingUA: "WorkBuddy/5.11.3",
       ideName: "WorkBuddy",
       // 官方实发值（AutoBuddy CN 桌面端头组实证）
       productCode: "SaaS",
+      // 国内版 applicationName 就是 WorkBuddy（国际版是 workbuddy-ai）
+      clientProduct: "WorkBuddy",
+      clientPlatform: "windows",
       modelsUrl: "https://copilot.tencent.com/console/enterprises/personal/models",
       // v3 客户端权威目录（主路，含倍率/能力/上下文元数据）：必须用三段式 CLI UA，否则 400 code 12403
       modelsV3Url: "https://copilot.tencent.com/v3/config",
-      catalogUA: "WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.182.0",
+      catalogUA: "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
       // 登录/账号类插件端点的上游域（与计费域不同，必须单独给）
       pluginBase: "https://copilot.tencent.com",
       // 刷新渠道标识（两处口径不一致："plugin" 与 "workbuddy"，实测后固化）
@@ -299,24 +300,35 @@ const DEFAULTS = {
       billingBase: "https://www.workbuddy.ai",
       origin: "https://www.workbuddy.ai",
       // 版本三件套必须跟官方客户端同步更新——上游按它做渠道校验，过期即 400/11128。
-      // 取值来自官方**更新接口实测**（2026-11-10，www.workbuddy.ai/v2/update?
-      // platform=workbuddy-win32-x64-user → 5.9.4.42593613；CN 域同日为 5.9.3.42398134）
-      // 与官方 CLI npm 包 @tencent-ai/codebuddy-code（2026-11-09 发 2.182.0，product.json
-      // 的 endpoint = https://www.codebuddy.ai，officialEndpoints 同时含 copilot.tencent.com）。
-      // ⚠ 曾长期停在 5.5.4（2026-09-16 起未更新）→ 5.8.4（2026-10-23 抓包），
-      //   与官方差版本时表现为「干净请求体也被 11128 拦」——内容层怎么改都救不了。
-      //   版本会持续轮换：升级时同步改这两处 + 跑 tools/proxy-client-version-selftest.cjs。
-      clientVersion: "5.9.4",
-      cliVersion: "2.182.0",
+      // 取值来自官方**更新接口实测**（2026-11-29：www.workbuddy.ai/v2/update?
+      // platform=workbuddy-win32-x64-user → 5.11.7.44923190；CN 域同日为 5.11.3.43806934）
+      // 与安装包内置 CLI：**2.176.0**（官方桌面端 5.11.3/5.11.4/5.11.7 内置的都是这一版）。
+      //
+      // ⚠⚠ 铁律：UA 里的 CLI 段必须用**安装包内置**的版本，不能用 npm 上的最新版。
+      //   依据 yreidev/workbuddy2api-panel 的 official-client.md（解包 macOS 安装包逐函数比对）：
+      //     「npm 上的 CLI 几乎每天发一版，和桌面端不同步；只把 UA 里的 CLI/<版本> 换成 npm
+      //      的新版本，会凑出官方不存在的组合（5.8.3 的桌面端不会带 2.174.0 的 CLI）」
+      //   本仓库曾发 5.9.4 + CLI 2.182.0（npm 值）——那是官方不可能产生的组合，
+      //   等于自报一个不存在的客户端。2026-11-29 改为安装包内置的 2.176.0。
+      //   升级时：桌面端版本取更新接口，CLI 版本取安装包 cli/product.json，两者必须成对。
+      clientVersion: "5.11.7",
+      cliVersion: "2.176.0",
       // 平台段必须 WorkBuddy AI，送错触发 403 code 11140 request illegal
-      userAgent: "WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.182.0",
-      billingUA: "WorkBuddy/5.9.4",
+      userAgent: "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0",
+      billingUA: "WorkBuddy/5.11.7",
       ideName: "WorkBuddy",
       // 官方客户端实发值就是 "SaaS"（抓包证实），不是 ideName
       productCode: "SaaS",
+      // ===== 5.11.x 新增的客户端身份头（官方 app/main/client-identity.js）=====
+      // X-Client-Product 取 product.json 的 **applicationName**（不是 productName、
+      // 也不是 ideName）：国际版是 workbuddy-ai，国内版是 WorkBuddy。
+      clientProduct: "workbuddy-ai",
+      // X-Client-Platform 是 Node 的 process.platform 经 normalizePlatform 映射后的值
+      // （darwin→macos、win32→windows），**不是**原始值。发 win32 是官方不会产生的组合。
+      clientPlatform: "windows",
       modelsUrl: "https://www.workbuddy.ai/console/enterprises/personal/models",
       modelsV3Url: "https://www.workbuddy.ai/v3/config",
-      catalogUA: "WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.182.0",
+      catalogUA: "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0",
       pluginBase: "https://www.workbuddy.ai",
       refreshSource: "plugin",
       deviceToken: "",
@@ -783,6 +795,10 @@ function ensureFiles() {
 const FORCE_IDENTITY_FIELDS = [
   "clientVersion", "cliVersion", "userAgent", "billingUA", "catalogUA",
   "ideName", "productCode", "stainlessPackageVersion", "stainlessRuntimeVersion",
+  // 5.11.x 新增：X-Client-Product / X-Client-Platform 的取值来源。同样是「上游按它认客户端」
+  // 的身份数据，必须随代码升级生效——旧磁盘配置里的错值（如 product=workbuddy、
+  // platform=win32）如果不强制覆盖，改了代码也不生效。
+  "clientProduct", "clientPlatform",
 ];
 
 function forceUpstreamIdentity(file, cur, defaults) {

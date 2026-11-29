@@ -1132,30 +1132,42 @@ function uuidV4() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** WorkBuddy 账号级风控拦截识别：**必须靠 code 认，不能靠文案**。
+/** WorkBuddy 账号级风控拦截识别：**必须靠 code + 文案双通道认，两者都不能单用**。
  *
- *  ⚠ 这里踩过一个会导致「把内容拦截当成封号」的坑（2026-11-11 实测纠正）：
- *  11128（内容/渠道拦截）与 11140（账号级限制）的 **msg 字段完全一样，都是 "request illegal"**：
+ *  这里踩过两个坑，都是 2026-11 由两个独立项目确认的：
+ *
+ *  坑① 11128 与 11140 的 msg 一模一样，都是 "request illegal"：
  *    11128: {"code":11128,"msg":"request illegal","displayMsg":{"zh":"请求被拦截，请重新发送"}}
  *    11140: {"code":11140,"msg":"request illegal","displayMsg":{"zh":"账号存在异常行为，已被限制使用"}}
- *  旧实现的兜底判据是 /request illegal/i —— 于是**所有 11128 都被误判成账号被封**，
- *  触发 2h 冷却 + 整池暂停，把内容拦截升级成了「全渠道停发」。这是最坏的一种误判：
- *  内容问题换号/停池都没用，正确反应是脱敏后重发（11128 走 isChannelBlock/isClientGate）。
+ *  旧实现兜底用 /request illegal/i → **所有 11128 都被误判成封号**。
+ *  （ithtelab/workbuddy-manager #201「同一 code 两种口径」、yreidev 的 CHANGELOG 都记录了同款 bug）
  *
- *  现在的判据（按可靠性排序）：
- *    ① `e.code === 11140`（结构化字段，最可靠）；
- *    ② 正文里出现 11140 这个数字；
- *    ③ displayMsg 的**独有文案**（"账号存在异常行为"/"restricted due to unusual activity"）——
- *       11128 不会出现这两句，故可作弱判据；但**绝不能用 "request illegal" 单独判定**。
+ *  坑② **11140 这个 code 本身也承载「模型级限流」文案**：
+ *    同一个 11140 既可能是账号被封（request illegal），也可能是
+ *    "The model provider is rate-limiting requests." 这种临时限流。
+ *    misakano7545/workbuddy2api-panel 的 client.go 明确注释：
+ *      「11140 **不能**按 code 判定：该 code 也承载模型级限流文案……
+ *        那种场景必须保持 ErrSoftRate」
+ *    若只按 code===11140 判封号，会把「临时限流」的好号直接停掉。
+ *
+ *  故现在的判据是：
+ *    ① 带 11140 独有文案（账号存在异常行为 / restricted due to unusual activity）→ 封号；
+ *    ② code===11140 或正文含 11140，**且**带 "request illegal" → 封号；
+ *    ③ 其余 11140（如 rate-limiting 文案）→ **不判封号**，交给通用分类按 429 处理；
+ *    ④ "request illegal" 单独出现（无 11140）→ 不判封号（那是 11128 的文案）。
  *
  *  双通道：HTTP 路径从 body 文本认，流内 error 事件走 code 字段（与 11128 同口径）。 */
 function isWbAccountBlocked(e) {
   if (!e) return false;
-  if (Number(e.code) === 11140) return true;
   const s = String(e.body || e.message || "");
-  if (/\b11140\b/.test(s)) return true;
-  // 只认 11140 独有的 displayMsg；"request illegal" 是 11128/11140 共用的 msg，禁止作判据
-  return /账号存在异常行为|帳號存在異常行為|restricted due to unusual activity/i.test(s);
+  // ① 11140 独有的 displayMsg：出现即封号（11128 不会出现这两句）
+  if (/账号存在异常行为|帳號存在異常行為|restricted due to unusual activity/i.test(s)) return true;
+  // ② 有 11140 的码/数字，且带 request illegal → 封号
+  const has11140 = Number(e.code) === 11140 || /\b11140\b/.test(s);
+  if (!has11140) return false;
+  // 11140 但文案是限流 → 不判封号（交给通用 429 分类）
+  if (/rate.?limit/i.test(s)) return false;
+  return /request illegal/i.test(s);
 }
 
 /** X-Device-Token 文件兜底（≤1KB、5min 缓存） */
@@ -1300,16 +1312,27 @@ function makeWorkBuddy(channelId) {
         "x-private-data": "true",
         "x-ide-name": ideName,
         "x-ide-type": ideName,
-        "x-ide-version": c.clientVersion || "5.9.4",
+        "x-ide-version": c.clientVersion || "5.11.7",
         "x-product": c.productCode || "SaaS",
-        // 5.9.x 官方客户端新增的客户端身份头族（官方 CLI 2.182.0 包内头常量表实证：
-        // X-Client-Version / X-Client-Platform / X-Client-Product / X-Product-Version /
-        // X-Agent-Runtime）。5.8.x 时代网关完全没发这几个头，缺了就是「像 5.8.x 的旧客户端」。
-        // 取值与 x-ide-version / x-product 同源，避免版本号自相矛盾。
-        "x-client-version": c.clientVersion || "5.9.4",
-        "x-client-platform": "win32",
-        "x-client-product": "workbuddy",
-        "x-product-version": c.clientVersion || "5.9.4",
+        // 5.11.x 官方客户端的客户端身份头族（官方 app/main/client-identity.js +
+        // proxy-env2.js 统一注入，并由 sidecar-manager 经 CODEBUDDY_CUSTOM_HEADERS 透传给
+        // 内置 CLI 子进程）。缺了就是「像 5.9.x 的旧客户端」。
+        //
+        // 取值规则（**照官方实现，不要自己猜**，依据 yreidev/workbuddy2api-panel 的
+        // official-client.md 解包比对结论）：
+        //   · X-Client-Version  = 桌面端版本（c.clientVersion）
+        //   · X-Client-Platform = process.platform 经 normalizePlatform 映射后的值：
+        //                          win32 → windows、darwin → macos
+        //                         ⚠ 不是原始值。旧实现发 "win32" 是官方不会产生的组合。
+        //   · X-Client-Product  = product.json 的 **applicationName**：
+        //                         国际版 workbuddy-ai、国内版 WorkBuddy
+        //                         ⚠ 不是 productName、不是 ideName、不是 "workbuddy"。
+        //                           旧实现发 "workbuddy"（小写无后缀）是错的。
+        //   · X-Agent-Runtime   = local-agent（桌面端给本机会话设的值）
+        "x-client-version": c.clientVersion || "5.11.7",
+        "x-client-platform": c.clientPlatform || "windows",
+        "x-client-product": c.clientProduct || (channelId === "workbuddy_ai" ? "workbuddy-ai" : "WorkBuddy"),
+        "x-product-version": c.clientVersion || "5.11.7",
         "x-agent-runtime": "local-agent",
         // OpenAI SDK 的标准头族：官方桌面端每条请求都带（抓包实证），Buddy2api 也带。
         // 缺这一族会被判「不像官方客户端」——它标记的是「请求由 Node 的官方 OpenAI SDK 发出」。
@@ -1381,6 +1404,7 @@ function makeWorkBuddy(channelId) {
      *  11128 的三类诱因都在这里拦截：role 白名单外的 developer、整句精确匹配的审核指纹、
      *  裸错误码数字（模板表 "11128"→"11-128"）与不成对的工具调用（上游对后续每条消息都 400） */
     rewriteBody(model, body, account) {
+      const c = this.cfg(); // 出站身份配置（cliVersion 等）；下方 harnessMetadata 要用
       const tpl = rules.get("wb_template_map.json") || {};
       const out = { ...body };
       out.model = model;
@@ -1550,6 +1574,51 @@ function makeWorkBuddy(channelId) {
       // prompt_cache_key（账号段硬隔离，跨账号绝不碰撞——防命中错账号前缀缓存）
       if (!out.prompt_cache_key) {
         out.prompt_cache_key = util.promptCacheKey((account && account.uid) || "", String(out.conversation_id || ""));
+      }
+      // ===== 5.11.x 内置 CLI 2.176.0 新增的两个请求体字段 =====
+      // 依据 yreidev/workbuddy2api-panel 的 official-client.md（解包 5.11.3/5.11.4 逐函数比对）：
+      //
+      // ① cache_retention：2.176.0 的 axiosToFetchAdapter 对**未带该字段**的官方模型请求自动补，
+      //    resolveCacheRetention 默认返回 "long"（仅 CODEBUDDY_DISABLE_PROMPT_CACHING_1H 为真时
+      //    回落 "short"）并在会话内锁定。缺了它就不像 5.11.x 的客户端。
+      //    保留客户端显式传入值（官方也是「未带才补」）。
+      if (out.cache_retention == null) out.cache_retention = "long";
+      //
+      // ② extra_vars.harnessMetadata + extra_vars.initiator：2.176.0 对官方
+      //    /v2/chat/completions（带 messages 数组）合并写入，保留其它已有键。
+      //    harnessMetadata 是 **JSON 字符串**（不是对象）：
+      //      {"schemaVersion":1,"harnessVersion":"<cliVersion>","stepIndex":<n>,
+      //       ["previous":{"conversationMessageId":"<上一步 X-Conversation-Message-ID>"}],
+      //       "agent":{"depth":0}}
+      //    同一轮（同 X-Conversation-Request-ID）首步 stepIndex=0 且不带 previous；
+      //    工具调用续步依次递增并串联上一步消息 id。
+      //    initiator：末尾消息是普通 role:"user" 时写 "user"，是 tool 等非 user 时不写。
+      //
+      //    stepIndex/previous 需要跨请求记住上一步的消息 id，而消息 id 在
+      //    wbConversationHeaders 里按请求生成、rewriteBody 拿不到——故这里用会话锚点
+      //    + 消息数推导一个**稳定单调**的步数：同一会话（conversation_id 恒定）里
+      //    消息数增长即步数增长，重试同一份 body 时步数不变（官方重试也不递增）。
+      try {
+        const ev = out.extra_vars && typeof out.extra_vars === "object" && !Array.isArray(out.extra_vars)
+          ? { ...out.extra_vars }
+          : {};
+        if (ev.harnessMetadata == null) {
+          const msgs = Array.isArray(out.messages) ? out.messages : [];
+          const stepIndex = Math.max(0, msgs.length - 2); // 首轮 system+user=2 → 0
+          const meta = { schemaVersion: 1, harnessVersion: String(c.cliVersion || "2.176.0"), stepIndex, agent: { depth: 0 } };
+          ev.harnessMetadata = JSON.stringify(meta);
+        }
+        if (ev.initiator == null) {
+          const last = Array.isArray(out.messages) && out.messages.length ? out.messages[out.messages.length - 1] : null;
+          // 官方只认末尾是「普通 user」的情形；tool 等角色不写
+          if (last && String(last.role || "").toLowerCase() === "user") ev.initiator = "user";
+        }
+        if (Object.keys(ev).length) out.extra_vars = ev;
+      } catch (e) {
+        // ⚠ 不要静默吞掉：这个块曾经因为作用域里没有 c（ReferenceError）而整体失效，
+        // 被空 catch 藏了整整一轮自测才发现。extra_vars 是 5.11.x 的身份特征之一，
+        // 缺失不会报错但会让请求「不像官方客户端」，所以失败必须留下痕迹。
+        try { require("./oplog.cjs").log("warn", "请求体组装", `extra_vars 组装失败（不影响请求本身）：${(e && e.message) || e}`); } catch { /* 日志不可用则忽略 */ }
       }
       return out;
     },

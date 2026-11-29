@@ -421,7 +421,43 @@ function clearRestrictedWave(channel) {
   restrictedWaves.delete(channel);
 }
 
+// ===== 大请求轮换（11140 封号画像的防御）=====
+// 依据 ithtelab/workbuddy-manager #387：5 个号同批被 11140 封禁，封禁前最后成功的请求是
+// 58.6 万~60.7 万 token，与 #384 的 61~65 万 token 画像吻合，现场还有 70 万 token 级请求在跑。
+// 该项目的对策是 large_request_bytes + large_request_cooldown：大请求不给同一个号连打。
+//
+// 本仓库实测 4 个 AI 号的最大请求 70 万~89 万 token，全部高于该画像 → 必须做这条。
+// 语义刻意做得**最轻**：只做「短时间内跳过该账号×模型」，不罚号、不改状态、不落库——
+// 大请求本身不是错误，只是不该反复落在同一个号上。到期自动失效，重启即清（无害）。
+const largeReqHold = new Map(); // `${accId}∥${model}` → untilMs
+
+/** 标记「该账号×模型刚发过大请求」，untilMs 之前优先换号 */
+function holdLargeRequest(accId, model, untilMs) {
+  if (!accId || !model) return;
+  const until = Number(untilMs) || 0;
+  if (until <= Date.now()) return;
+  if (largeReqHold.size > 20000) {
+    const now = Date.now();
+    for (const [k, v] of largeReqHold) if (v <= now) largeReqHold.delete(k);
+  }
+  largeReqHold.set(modelCoolKey(accId, model), until);
+}
+
+/** 该账号×模型是否处于「刚发过大请求」的跳过期 */
+function isLargeRequestHeld(accId, model) {
+  const k = modelCoolKey(accId, model);
+  const until = largeReqHold.get(k);
+  if (!until) return false;
+  if (until <= Date.now()) {
+    largeReqHold.delete(k);
+    return false;
+  }
+  return true;
+}
+
 // ===== 并发租约 / 防惊群 / 软限流指数 / 会话判定计数（内存态） =====
+
+
 
 const inFlight = new Map(); // accId → 在途请求数
 const lastPickAt = new Map(); // accId → 上次被 pickAccount 选中的时间戳
@@ -558,4 +594,6 @@ module.exports = {
   setCreditFloor, getCreditFloor, modelRateOf, modelConfirmedPaid, isCreditExhausted,
   // 账号级风控（11140）连坐暂停：记波次 / 查暂停 / 成功后清
   noteAccountRestricted, channelRestricted, clearRestrictedWave, RESTRICTED_WAVE_DEF,
+  // 大请求轮换（11140 封号画像防御）：标「刚发过大请求」/ 查跳过期
+  holdLargeRequest, isLargeRequestHeld,
 };

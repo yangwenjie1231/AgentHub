@@ -493,10 +493,47 @@ Relative paths resolve from the workspace root; absolute paths identify files or
 ```
 
 **旧实现的判据是 `/request illegal/i` 兜底** → 所有 11128 都被判成 `account_blocked`，
-触发 2h 冷却 + 整渠道暂停，等于把「内容拦截」升级成「全渠道停发」。现在的判据只认：
-① `e.code === 11140`；② 正文含 `11140` 数字；③ displayMsg 的**独有文案**
-（`账号存在异常行为` / `restricted due to unusual activity`）。
-**「request illegal」单独出现一律不定性**，交给通用分类（11128 走 `isChannelBlock`/`isClientGate`）。
+触发 2h 冷却 + 整渠道暂停，等于把「内容拦截」升级成「全渠道停发」。
+
+#### ⚠ 还有一层：11140 这个 code 本身承载两种语义（2026-11-29 补）
+
+不能只按 `code === 11140` 判封号——同一个码也可能是**模型级限流**：
+
+```json
+{"code":11140,"msg":"The model provider is rate-limiting requests."}   // 限流，不是封号
+```
+
+[misakano7545/workbuddy2api-panel 的 client.go](https://github.com/misakano7545/workbuddy2api-panel/blob/main/internal/upstream/client.go)
+明确注释：「11140 **不能**按 code 判定：该 code 也承载模型级限流文案，那种场景必须保持
+`ErrSoftRate`」。[yreidev 的 official-client.md](https://github.com/yreidev/workbuddy2api-panel/blob/main/docs/official-client.md)
+同样写明「11140 按文案分两种：带 `request illegal` 的是账号被限制；其余形态是临时限流」。
+
+现在的判据（`isWbAccountBlocked`）：
+
+| 输入 | 判定 | 理由 |
+| --- | --- | --- |
+| 含「账号存在异常行为 / restricted due to unusual activity」 | **封号** | 11140 独有文案，11128 不会有 |
+| 11140 码/数字 + `request illegal` | **封号** | 封号的完整形状 |
+| 11140 + rate-limiting 文案 | **按限流**（通用 429） | 同一个码的另一种语义 |
+| 裸 `{code:11140}` 无文案 | **交通用分类** | 无法区分，宁可少罚 |
+| 只有 `request illegal`（无 11140） | **不判封号** | 那是 11128 的文案 |
+
+#### 大请求轮换：11140 封号画像的主要诱因
+
+[ithtelab/workbuddy-manager #387](https://github.com/ithtelab/workbuddy-manager/issues/387)
+记录了 11-02 一次 **5 个号同时被封**：封禁前最后成功的请求是 **58.6 万~60.7 万 token**，
+与 #384 的 **61~65 万 token 画像**吻合，现场还有 70 万 token 级请求在跑。
+该项目的对策是 `large_request_bytes` + `large_request_cooldown`：**大请求不给同一个号连打**。
+
+本仓库实测 4 个 AI 号最大请求 **70 万~89 万 token**，全部高于该画像 → 必须做这条。
+
+| 旋钮 | 默认 | 作用 |
+| --- | --- | --- |
+| `proxy.largeRequestTokens` | `200000` | prompt 估算超此值视为大请求；`0` = 关闭 |
+| `proxy.largeRequestCooldownMs` | `90000` | 发过大请求后，该账号×模型被短暂跳过（90s） |
+
+语义刻意做得**最轻**：只做「短时间内跳过该账号×模型」，**不罚号、不改状态、不落库**——
+大请求本身不是错误，只是不该反复落在同一个号上。到期自动失效，重启即清。
 
 | 码 | 含义 | 与提问内容 | 换号有用吗 |
 | --- | --- | --- | --- |
@@ -573,7 +610,9 @@ Relative paths resolve from the workspace root; absolute paths identify files or
 自测：`tools/proxy-wb-restricted-selftest.cjs`（9 项：停手 / 配额 / 一票暂停 / 零请求 /
 恢复 / 开关 / 文案 / 默认阈值=1 / 换渠道不被误伤）+
 `tools/proxy-wb-restricted-state-selftest.cjs`（11 项：11128 与 11140 判别 / restricted
-不按计时复活 / 成功与手动解封 / 原始报文留档）。
+不按计时复活 / 成功与手动解封 / 原始报文留档）+
+`tools/proxy-official-align-selftest.cjs`（18 项：CLI 段用安装包内置版本 / clientProduct 与
+clientPlatform 取值 / 请求体新字段 cache_retention 与 extra_vars / 11140 双判 / 大请求轮换）。
 
 ### 版本三件套：别把版本号写进测试，也别靠人肉记
 
@@ -584,19 +623,50 @@ curl 'https://www.workbuddy.ai/v2/update?platform=workbuddy-win32-x64-user&versi
 curl 'https://copilot.tencent.com/v2/update?platform=workbuddy-win32-x64-user&version=5.0.0'   # 国内版
 ```
 
-2026-11-10 实测：国际版 `5.9.4.42593613`、国内版 `5.9.3.42398134`；官方 CLI 的 npm 包
-`@tencent-ai/codebuddy-code` 同日最新 `2.182.0`（`product.json` 里 `endpoint = www.codebuddy.ai`，
-`officialEndpoints` 同时含 `copilot.tencent.com`）。
+2026-11-29 实测：国际版 `5.11.7.44923190`、国内版 `5.11.3.43806934`；两区桌面端内置 CLI
+都是 **`2.176.0`**。
+
+#### ⚠ 铁律：UA 的 CLI 段必须用「安装包内置」版本，不能用 npm 最新版
+
+npm 上 `@tencent-ai/codebuddy-code` 几乎每天发版（11-25 已到 2.187.0），**与桌面端不同步**。
+只把 UA 里的 `CLI/<版本>` 换成 npm 新版本，会凑出**官方不可能产生的组合**
+（例如 5.9.4 桌面端带 2.182.0 CLI）。本仓库曾犯此错——发 `5.9.4 + CLI 2.182.0`，
+等于自报一个不存在的客户端。2026-11-29 已改为 `5.11.7/5.11.3 + CLI 2.176.0`。
+
+升级时：桌面端版本取更新接口，CLI 版本取**安装包** `cli/product.json`，两者必须成对。
 
 **教训**：仓库里曾把 `5.8.4 / 2.161.0` 写进**自测断言**，于是「上游换版本」变成「自测变红」，
 逼人改测试而不是改配置。现在自测只校验**内部自洽**（UA/catalogUA/billingUA 必须与
 `clientVersion`+`cliVersion` 同源），具体值由 `rules.DEFAULTS` 与
 `tools/proxy-client-version-selftest.cjs` 的在线自检负责盯。
 
-**5.9.x 新增的头族**（官方 CLI 2.182.0 包内头常量表实证）：
-`X-Client-Version` / `X-Client-Platform` / `X-Client-Product` / `X-Product-Version` /
-`X-Agent-Runtime`（值 `local-agent`）。旧的 `headers()` 只发 5.8.x 那一套，缺这几个就是
-「像 5.8.x 的旧客户端」。已补进 `adapters.cjs`。
+### 客户端身份头（5.11.x）：三个曾经发错的取值
+
+依据 [yreidev/workbuddy2api-panel 的 official-client.md](https://github.com/yreidev/workbuddy2api-panel/blob/main/docs/official-client.md)
+（**解包 macOS 安装包逐函数比对**，是目前最可靠的一份对照，不是抓包个例）：
+
+| 头 | 官方规则 | 本仓库曾经的错值 |
+| --- | --- | --- |
+| `X-Client-Version` | 桌面端版本 | — |
+| `X-Client-Platform` | `process.platform` 经 `normalizePlatform` 映射：`win32→windows`、`darwin→macos` | **`win32`**（原始值） |
+| `X-Client-Product` | `product.json` 的 **applicationName**：国际 `workbuddy-ai`、国内 `WorkBuddy` | **`workbuddy`**（小写无后缀） |
+| `X-Agent-Runtime` | `local-agent` | — |
+
+前两个是**官方不会产生的组合**——发错等于自称一个不存在的客户端。取值现放在
+`rules.cjs` 的 `clientProduct` / `clientPlatform`，并已加入 `FORCE_IDENTITY_FIELDS`
+（否则旧磁盘配置里的错值会锁死，改代码不生效）。
+
+### 请求体新字段（5.11.x 内置 CLI 2.176.0）
+
+| 字段 | 官方行为 | 本仓库 |
+| --- | --- | --- |
+| `cache_retention` | 对未带该字段的官方模型请求自动补 `"long"`（`CODEBUDDY_DISABLE_PROMPT_CACHING_1H` 为真时 `"short"`） | 未带则补 `"long"`，保留显式值 |
+| `extra_vars.harnessMetadata` | **JSON 字符串**，含 `schemaVersion:1`、`harnessVersion:<cli>`、`stepIndex`、`agent.depth:0` | 已补；`stepIndex` 按消息数推导（`max(0, msgs-2)`） |
+| `extra_vars.initiator` | 末尾是普通 `role:"user"` 时写 `"user"`，是 `tool` 等不写 | 已补 |
+
+⚠ 实现这类字段时**不要用空 catch 吞异常**：本次 `harnessMetadata` 曾因作用域里没有
+`const c`（ReferenceError）整体失效，被空 catch 藏了一整轮才发现。现在失败会记 warn 日志。
+
 
 ### 被 11128 拦住时怎么定位（排障指引）
 
@@ -718,8 +788,10 @@ for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failov
          proxy-stats-rename proxy-channels proxy-agents-switch proxy-command-table \
          proxy-desensitize proxy-credit-floor \
          proxy-client-version proxy-rules-identity-sync \
+         proxy-incognito proxy-official-align \
          proxy-wb-restricted proxy-wb-restricted-state proxy-wb-blocked \
-         proxy-wb-chat-e2e proxy-workbuddy-activity; do
+         proxy-wb-appeal proxy-wb-chat-e2e proxy-workbuddy-activity \
+         proxy-wb-conversation-ids; do
   d=$(mktemp -d); s=$(mktemp -d)
   AGENTHUB_DATA_DIR="$d" AGENT_SKILLS_HOME="$s" node "tools/$t-selftest.cjs" || echo "FAILED: $t"
 done
