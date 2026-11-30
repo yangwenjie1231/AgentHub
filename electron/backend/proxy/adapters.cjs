@@ -971,6 +971,186 @@ const trae = {
 // ===== WorkBuddy CN / AI 双实例（共享适配器核心） =====
 
 /**
+ * ===== WorkBuddy 积分包代码表（官方桌面端 5.9.x account.js 的 Fs / Is）=====
+ * 依据 yreidev/workbuddy2api-panel 的 internal/upstream/resources.go（解包安装包逐函数比对）。
+ * 用途：官方积分查询走**三个接口**，逐包列表必须按这些代码查询（不查就返回不全）。
+ * buddyOneVip 是 5.9 起才有的；5.8.3/5.8.4 没有。
+ */
+const WB_PAID_PACKAGE_CODES = [
+  "TCACA_code_002_AkiJS3ZHF5", // proMon
+  "TCACA_code_005_maRGyrHhw1", // proMonPlus
+  "TCACA_code_003_FAnt7lcmRT", // proYear
+  "TCACA_code_023_4xbGhMrE6q", // youth
+  "TCACA_code_026_BaESVICNoi", // advanced
+  "TCACA_code_027_0FCGVA6vSa", // flagship
+  "TCACA_code_043_6oIkxT7Z0S", // buddyOneVip（5.9 起）
+  "TCACA_code_009_0XmEQc2xOf", // extra
+  "TCACA_code_038_OhvqZtiPKr", // extra38
+  "TCACA_code_036_lupO5WgNdG", // extraIntl
+];
+const WB_FREE_PACKAGE_CODES = [
+  "TCACA_code_001_PqouKr6QWV", // free（每日免费包）
+  "TCACA_code_008_cfWoLwvjU4", // freeMon
+  "TCACA_code_035_ArVxJcGDsm", // freeMonIntl
+  "TCACA_code_006_DbXS0lrypC", // gift
+  "TCACA_code_039_KRcQj7wUat", // proTrialMon
+  "TCACA_code_040_mi9rCYg46x", // proTrialYear
+  "TCACA_code_007_nzdH5h4Nl0", // activity（签到/任务发的裂变包）
+  "TCACA_code_028_NtpWi0jzXs", // bonus28
+  "TCACA_code_037_WxOD3MpI2o", // bonusIntl
+  "TCACA_code_029_6wCGEWquYy", // bonus29
+  "TCACA_code_030_BjSt89qTvr", // bonus30
+];
+/** 每日免费包：到期取 CycleEndTime */
+const WB_DAILY_FREE_CODE = "TCACA_code_001_PqouKr6QWV";
+/** 一次性发放、不按周期刷新的包（官方不显示刷新时间的那组） */
+const WB_ONE_OFF_CODES = new Set([
+  "TCACA_code_007_nzdH5h4Nl0", // activity
+  "TCACA_code_009_0XmEQc2xOf", // extra
+  "TCACA_code_038_OhvqZtiPKr", // extra38
+  "TCACA_code_029_6wCGEWquYy", // bonus29
+  "TCACA_code_030_BjSt89qTvr", // bonus30
+  "TCACA_code_036_lupO5WgNdG", // extraIntl
+]);
+/** 国际版另算一次性的包（官方按 isOversea 加进上面那组） */
+const WB_GLOBAL_ONE_OFF_CODES = new Set([
+  "TCACA_code_008_cfWoLwvjU4", // freeMon
+  "TCACA_code_006_DbXS0lrypC", // gift
+]);
+/** 按天切片发放的包（官方 isSliceCapacityResource） */
+const WB_SLICE_CAPACITY_TYPE = 4;
+const WB_RESOURCE_PAGE_SIZE = 200;
+const WB_RESOURCE_MAX_PAGES = 10;
+
+function wbPrecise(v) {
+  const n = Number(String(v ?? "").replace(/"/g, ""));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** 单包额度与剩余（官方 resolveResourceCapacity）；剩余超过额度按额度算 */
+function wbPackCapacity(pack) {
+  let total;
+  let left;
+  const slices = Array.isArray(pack.SlicePeriodUsageDetails) ? pack.SlicePeriodUsageDetails : [];
+  if (Number(pack.CapacityType) === WB_SLICE_CAPACITY_TYPE && slices.length) {
+    total = wbPrecise(slices[0].SlicePeriodCapacitySizePrecise);
+    left = wbPrecise(slices[0].SlicePeriodCapacityRemainPrecise);
+  } else {
+    total = wbPrecise(pack.CycleCapacitySizePrecise);
+    left = wbPrecise(pack.CycleCapacityRemainPrecise);
+  }
+  return { total, left: Math.min(left, total) };
+}
+
+/** 包是否一次性发放（国际版另有一组） */
+function wbPackOneOff(pack, isGlobal) {
+  const code = String(pack.PackageCode || "");
+  return WB_ONE_OFF_CODES.has(code) || (isGlobal && WB_GLOBAL_ONE_OFF_CODES.has(code));
+}
+
+/** 包到期时刻（官方 getPersonalUsage 按包类型取）：
+ *  一次性包 → DeductionEndTime（毫秒），缺失依次回落 ExpiredTime、CycleEndTime；
+ *  每日免费包/按周期刷新的包 → CycleEndTime。 */
+function wbPackExpiry(pack, isGlobal) {
+  const parse = (v) => {
+    if (v == null || v === "") return 0;
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) return n > 1e11 ? n : n * 1000; // 秒/毫秒都认
+    const t = Date.parse(String(v).replace(/\//g, "-"));
+    return Number.isFinite(t) ? t : 0;
+  };
+  const oneOff = wbPackOneOff(pack, isGlobal);
+  const dailyFree = String(pack.PackageCode || "") === WB_DAILY_FREE_CODE;
+  if (!oneOff && !dailyFree && pack.CycleEndTime) return parse(pack.CycleEndTime);
+  if (Number(pack.DeductionEndTime) > 0) return Number(pack.DeductionEndTime);
+  if (pack.ExpiredTime) return parse(pack.ExpiredTime);
+  return parse(pack.CycleEndTime);
+}
+
+/** 订阅档排名（官方 planBaseRank）；国内版另有 freeMon 也算订阅档 */
+const WB_PLAN_BASE_RANK = {
+  TCACA_code_043_6oIkxT7Z0S: 6, // buddyOneVip
+  TCACA_code_027_0FCGVA6vSa: 5, // flagship
+  TCACA_code_026_BaESVICNoi: 4, // advanced
+  TCACA_code_002_AkiJS3ZHF5: 3, // proMon
+  TCACA_code_005_maRGyrHhw1: 3, // proMonPlus
+  TCACA_code_003_FAnt7lcmRT: 3, // proYear
+  TCACA_code_023_4xbGhMrE6q: 2, // youth
+  TCACA_code_039_KRcQj7wUat: 1, // proTrialMon
+  TCACA_code_040_mi9rCYg46x: 1, // proTrialYear
+  TCACA_code_035_ArVxJcGDsm: 0, // freeMonIntl
+};
+function wbIsPlanBase(pack, isGlobal) {
+  const code = String(pack.PackageCode || "");
+  return code in WB_PLAN_BASE_RANK || (!isGlobal && code === "TCACA_code_008_cfWoLwvjU4");
+}
+
+/** 逐包合计（汇总查不到时的回退）：同时有几个订阅档只算排最前的一个（官方 excludeSuppressedPlanBase） */
+function wbPackageTotals(packs, isGlobal) {
+  let best = -1;
+  for (let i = 0; i < packs.length; i++) {
+    if (!wbIsPlanBase(packs[i], isGlobal)) continue;
+    if (best < 0) { best = i; continue; }
+    const a = packs[i];
+    const b = packs[best];
+    const ra = WB_PLAN_BASE_RANK[a.PackageCode] ?? 0;
+    const rb = WB_PLAN_BASE_RANK[b.PackageCode] ?? 0;
+    let ahead;
+    if (ra !== rb) ahead = ra > rb;
+    else {
+      const ca = wbPackCapacity(a);
+      const cb = wbPackCapacity(b);
+      const ua = ca.total > 0 && ca.left <= 0;
+      const ub = cb.total > 0 && cb.left <= 0;
+      if (ua !== ub) ahead = ub;
+      else if (ca.total !== cb.total) ahead = ca.total > cb.total;
+      else ahead = Number(a.DeductionEndTime || 0) < Number(b.DeductionEndTime || 0);
+    }
+    if (ahead) best = i;
+  }
+  let total = 0;
+  let left = 0;
+  for (let i = 0; i < packs.length; i++) {
+    if (wbIsPlanBase(packs[i], isGlobal) && i !== best) continue;
+    const c = wbPackCapacity(packs[i]);
+    total += c.total;
+    left += c.left;
+  }
+  return { total, left };
+}
+
+/** 汇总接口（官方 parseResourceSummary）：各档额度相加，另取订阅包/是否付费/各档包代码。
+ *  上游的布尔字段照官方 `!!value` 判真假（类型对不上也不丢整个汇总）。 */
+function wbParseSummary(data) {
+  const d = (data && (data.data || data)) || {};
+  const list = Array.isArray(d.Packages) ? d.Packages : [];
+  const truthy = (v) => {
+    if (typeof v === "boolean") return v;
+    if (typeof v === "number") return v !== 0;
+    if (typeof v === "string") return v !== "";
+    return v != null;
+  };
+  let total = 0;
+  let left = 0;
+  const codes = [];
+  for (const p of list) {
+    total += wbPrecise(p.CycleTotalCapacity);
+    left += wbPrecise(p.CycleRemainCapacity);
+    if (p.PackageCode) codes.push(String(p.PackageCode));
+  }
+  return { total, left, subscription: String(d.SubscriptionPackageCode || ""), paidUser: truthy(d.IsPaidUser), codes };
+}
+
+/** 汇总是否「纯免费号」（官方 isFreeOnlySummary）：不是付费用户、订阅包是免费包、各档都是免费包 */
+function wbSummaryFreeOnly(summary) {
+  if (!summary) return false;
+  if (summary.paidUser) return false;
+  if (summary.subscription && !WB_FREE_PACKAGE_CODES.includes(summary.subscription)) return false;
+  if (!summary.codes.length) return false;
+  return summary.codes.every((c) => WB_FREE_PACKAGE_CODES.includes(c));
+}
+
+/**
  * 计费响应 → { credits, expiresAt }。
  * 个人口径 get-user-resource 把额度拆成 Response.Data.Accounts[] 多个套餐包，
  * 正确余额 = 全部包的剩余求和（老实现只取第一个包，实测 CN 981 vs 129、AI 588 vs 527）。
@@ -1370,6 +1550,53 @@ function makeWorkBuddy(channelId) {
         const domain = account.domain || "";
         if (domain) h["x-domain"] = domain;
         else h["x-domain"] = (c.pluginBase || "https://copilot.tencent.com").replace(/\/+$/, "");
+      }
+      return h;
+    },
+
+    /** 积分 / 签到请求头：官方后台服务的 `AuthService` 用**自己的 axios 实例**发，
+     *  **不经请求框架**，头组与对话/上报完全不同（依据 yreidev 的 official-client.md 第 206-215 行，
+     *  解包 authority-snapshot.js 比对）：
+     *    · UA = `axios/1.16.1`（没人设 UA，axios http 适配器补的默认值）
+     *    · 只有 Accept / Content-Type / X-Request-ID / Authorization / X-User-Id
+     *      （企业号另带 X-Enterprise-Id 与同值 X-Tenant-Id；有登录域时带 X-Domain）
+     *    · 5.11.3+ 补 X-Client-Version / X-Client-Platform / X-Client-Product
+     *    · 签到状态与签到另带 X-Device-Token；**积分查询**另带 Accept-Language，签到不带
+     *    · **不带** X-Requested-With / X-Product / X-Department-Info / X-IDE-* / 链路头
+     *
+     *  ⚠ 旧实现用 billingHeaders（单段 UA WorkBuddy/x.y.z + x-codebuddy-request），那是
+     *  「请求框架」的形状，官方积分/签到从来不用这套——发错等于自称另一种客户端。
+     *
+     *  opts.withLanguage：积分查询带 Accept-Language（zh / en）；签到不带。
+     *  opts.withDeviceToken：签到状态/签到带 X-Device-Token。 */
+    authServiceHeaders(account, secrets, opts) {
+      const c = this.cfg();
+      const o = opts || {};
+      const isGlobal = channelId === "workbuddy_ai";
+      const h = {
+        "content-type": "application/json",
+        accept: "application/json",
+        "user-agent": c.authServiceUA || "axios/1.16.1",
+        "x-request-id": crypto.randomBytes(16).toString("hex"), // 32 位 hex，每请求新生成
+        authorization: `Bearer ${secrets.token}`,
+        // 官方「没有 uid 时是空串」——这里没有 uid 就不发，等价于空串语义且更干净
+      };
+      if (account.uid) h["x-user-id"] = account.uid;
+      const ent = account.enterpriseId || "";
+      if (ent) { h["x-enterprise-id"] = ent; h["x-tenant-id"] = ent; }
+      const domain = account.domain || "";
+      if (domain) h["x-domain"] = domain;
+      // 5.11.3+ 客户端身份（桌面端 proxy-env2.js 对第一方来源统一注入）
+      h["x-client-version"] = c.clientVersion || "";
+      h["x-client-platform"] = c.clientPlatform || "windows";
+      h["x-client-product"] = c.clientProduct || (isGlobal ? "workbuddy-ai" : "WorkBuddy");
+      if (o.withLanguage) {
+        // 官方 resolveAcceptLanguage：界面中文发 zh、英文发 en；都不是时国际版 en、国内版 zh
+        h["accept-language"] = c.acceptLanguage || (isGlobal ? "en" : "zh");
+      }
+      if (o.withDeviceToken) {
+        const devToken = (account && account.deviceToken) || c.deviceToken || readDeviceTokenFile();
+        if (devToken) h["x-device-token"] = devToken;
       }
       return h;
     },
@@ -1791,41 +2018,171 @@ function makeWorkBuddy(channelId) {
         if (s && !bases.includes(s)) bases.push(s);
       }
       const ent = account.enterpriseId || "";
-      const path = ent ? "/billing/meter/get-enterprise-user-usage" : "/billing/meter/get-user-resource";
-      // 请求体对齐实测结论：分页 + p_tcaca + 有效期区间；
-      // 企业版官方客户端发空体 {}
-      const now = new Date();
-      const p2 = (n) => String(n).padStart(2, "0");
-      const fmtTime = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
-      const body = ent
-        ? "{}"
-        : JSON.stringify({
-            PageNumber: 1,
-            PageSize: 100,
-            ProductCode: "p_tcaca",
-            Status: [0, 3],
-            PackageEndTimeRangeBegin: fmtTime(now),
-            PackageEndTimeRangeEnd: fmtTime(new Date(now.getTime() + 365 * 101 * 86400000)),
-          });
+      if (ent) return this.queryEnterpriseCredits(account, secrets, bases);
+      return this.queryPersonalCredits(account, secrets, bases);
+    },
+
+    /** 企业成员的个人资源恒为空，必须走 get-enterprise-user-usage（空体 + X-Enterprise-Id 头）。
+     *  官方客户端企业版就是发空体 {}。 */
+    async queryEnterpriseCredits(account, secrets, bases) {
+      const path = "/billing/meter/get-enterprise-user-usage";
       let lastErr = "";
       for (const base of bases) {
         for (const p of [path, "/v2" + path]) {
           const r = await httpJson(`${base}${p}`, {
             method: "POST",
             headers: this.billingHeaders(account, secrets),
-            body,
+            body: "{}",
           }).catch((e) => ({ ok: false, status: 0, data: null, message: String((e && e.message) || e) }));
           if (r.status === 401) return { authError: true };
-          if (!r.ok || !r.data) {
-            lastErr = `HTTP ${r.status}`;
-            continue;
-          }
-          const shaped = parseWbResource(r.data, !!ent);
+          if (!r.ok || !r.data) { lastErr = `HTTP ${r.status}`; continue; }
+          const shaped = parseWbResource(r.data, true);
           if (shaped) return shaped;
           lastErr = "上游未返回可用额度字段";
         }
       }
       throw new Error(`额度查询失败：${lastErr || "上游无可用响应"}`);
+    },
+
+    /** 个人号积分：**官方三接口**（见 WB_PAID_PACKAGE_CODES 注释）。两域路径相同、不带 /v2。
+     *  国际版三个同时发；国内版先发汇总+免费包，汇总显示纯免费号就不查付费包（官方 skipPaidForFreeUser）。
+     *  余额以汇总为准；汇总查不到用逐包合计；逐包列表任一失败则整次失败。 */
+    async queryPersonalCredits(account, secrets, bases) {
+      const isGlobal = channelId === "workbuddy_ai";
+      // 官方 AuthService 头组（UA=axios/1.16.1），积分查询另带 Accept-Language
+      const headers = this.authServiceHeaders(account, secrets, { withLanguage: true });
+      // 计费时间按 UTC+8 墙钟（官方 now.In(UTC+8)），当天切片区间用它算
+      const nowUtc8 = new Date(Date.now() + 8 * 3600000);
+      const ymd = `${nowUtc8.getUTCFullYear()}-${String(nowUtc8.getUTCMonth() + 1).padStart(2, "0")}-${String(nowUtc8.getUTCDate()).padStart(2, "0")}`;
+
+      const post = async (p, body) => {
+        let lastErr = null;
+        for (const base of bases) {
+          for (const path of [p, "/v2" + p]) {
+            const r = await httpJson(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) })
+              .catch((e) => ({ ok: false, status: 0, data: null, message: String((e && e.message) || e) }));
+            if (r.status === 401) return { authError: true };
+            if (r.ok && r.data) return { ok: true, data: r.data };
+            lastErr = r;
+          }
+        }
+        return { ok: false, err: lastErr };
+      };
+
+      /** 逐包列表：每页 200、最多 10 页，按 ResourceId 去重 */
+      const pages = async (path, codes, extra) => {
+        const all = [];
+        for (let page = 1; page <= WB_RESOURCE_MAX_PAGES; page++) {
+          const body = { PageNumber: page, PageSize: WB_RESOURCE_PAGE_SIZE, PackageCodes: codes, Status: [0, 3], ...extra };
+          const r = await post(path, body);
+          if (r.authError) return { authError: true };
+          if (!r.ok) return { ok: false, message: `HTTP ${(r.err && r.err.status) || 0}` };
+          const d = (r.data && (r.data.data || r.data)) || {};
+          const list = Array.isArray(d.Accounts) ? d.Accounts : [];
+          all.push(...list);
+          const total = Number(d.TotalCount) || 0;
+          if (list.length < WB_RESOURCE_PAGE_SIZE || (total && all.length >= total)) break;
+        }
+        return { ok: true, list: all };
+      };
+
+      const summaryP = post("/billing/meter/get-user-resource-summary", {});
+      const freeP = pages("/billing/meter/get-user-resource-free-packages", WB_FREE_PACKAGE_CODES, {
+        SlicePeriodStartTime: `${ymd} 00:00:00`,
+        SlicePeriodEndTime: `${ymd} 23:59:59`,
+      });
+      let paidP;
+      if (isGlobal) {
+        paidP = pages("/billing/meter/get-user-resource-paid-packages", WB_PAID_PACKAGE_CODES, { NeedRenewInfo: true });
+      } else {
+        // 国内版：等汇总回来再决定要不要查付费包
+        paidP = (async () => {
+          const s = await summaryP;
+          const sum = s.ok ? wbParseSummary(s.data) : null;
+          if (wbSummaryFreeOnly(sum)) return { ok: true, list: [], skipped: true };
+          return pages("/billing/meter/get-user-resource-paid-packages", WB_PAID_PACKAGE_CODES, { NeedRenewInfo: true });
+        })();
+      }
+      const [summaryRes, freeRes, paidRes] = await Promise.all([summaryP, freeP, paidP]);
+      for (const r of [summaryRes, freeRes, paidRes]) if (r && r.authError) return { authError: true };
+      if (!freeRes.ok) throw new Error(`额度查询失败：免费包列表 ${freeRes.message}`);
+      if (!paidRes.ok) throw new Error(`额度查询失败：付费包列表 ${paidRes.message}`);
+
+      // 合并逐包（付费 + 免费），按 ResourceId 去重
+      const seen = new Set();
+      const packs = [];
+      for (const p of [...(paidRes.list || []), ...(freeRes.list || [])]) {
+        const rid = String(p.ResourceId || "");
+        if (rid) { if (seen.has(rid)) continue; seen.add(rid); }
+        packs.push(p);
+      }
+
+      const summary = summaryRes.ok ? wbParseSummary(summaryRes.data) : null;
+      let credits;
+      if (summary) credits = Math.round(summary.left);
+      else {
+        const t = wbPackageTotals(packs, isGlobal);
+        credits = Math.round(t.left);
+      }
+
+      // 到期：只取未来且剩余 > 0 的包（已过期的历史包不能把账号误判成「已到期」）
+      let expiresAt = 0;
+      for (const p of packs) {
+        const cap = wbPackCapacity(p);
+        if (cap.left <= 0) continue;
+        const end = wbPackExpiry(p, isGlobal);
+        if (end > Date.now() && (!expiresAt || end < expiresAt)) expiresAt = end;
+      }
+
+      const packages = packs.map((p) => {
+        const cap = wbPackCapacity(p);
+        const end = wbPackExpiry(p, isGlobal);
+        return {
+          code: String(p.PackageCode || p.SubProductCode || `pack${packs.indexOf(p)}`).slice(0, 128),
+          name: String(p.PackageName || p.SubProductName || "资源包").slice(0, 128),
+          total: cap.total,
+          used: Math.max(cap.total - cap.left, 0),
+          remaining: cap.left,
+          expiresAt: end,
+        };
+      });
+
+      return {
+        credits: credits >= 0 ? credits : 0,
+        expiresAt,
+        packages,
+        // 汇总里读到的档位信息，供 UI 展示（官方也用它们判版本档）
+        paidUser: !!(summary && summary.paidUser),
+        subscription: (summary && summary.subscription) || "",
+      };
+    },
+
+    /** 积分 / 签到专用请求：用 authServiceHeaders（官方 AuthService 那套头），
+     *  路径候选与 billingCall 同口径（404/405 换下一候选，401 上抛交给调用方刷新）。
+     *  opts 透传给 authServiceHeaders：{ withLanguage, withDeviceToken }。 */
+    async authServiceCall(account, secrets, paths, body, opts) {
+      const c = this.cfg();
+      const bases = [];
+      for (const b of [c.billingBase, c.pluginBase]) {
+        const s = String(b || "").replace(/\/+$/, "");
+        if (s && !bases.includes(s)) bases.push(s);
+      }
+      const headers = this.authServiceHeaders(account, secrets, opts);
+      let lastNotFound = null;
+      for (const base of bases) {
+        for (const p of paths) {
+          const r = await httpJson(`${base}${p}`, {
+            method: "POST",
+            headers,
+            body: body || "{}",
+          }).catch((e) => ({ ok: false, status: 0, data: null, message: String((e && e.message) || e) }));
+          if (r.status === 401) return r; // 交给调用方刷新凭证后重试
+          if (r.status === 404 || r.status === 405) { lastNotFound = r; continue; }
+          return r;
+        }
+      }
+      if (lastNotFound) return lastNotFound;
+      return { ok: false, status: 0, data: null, message: "上游无可用响应" };
     },
 
     /** 计费域 JSON 请求：paths 候选依次尝试，**404/405（路径不存在）换下一候选**，
@@ -2064,14 +2421,15 @@ function makeWorkBuddy(channelId) {
     /**
      * 每日签到状态：checkin-activity-status（新）→ checkin-status（旧）逐路径降级。
      * 实测：code===0 为成功；code!=0 为业务失败（如已签到/未开放）
+     * 头用 authServiceHeaders（官方 AuthService 那套）+ X-Device-Token，**不带** Accept-Language。
      */
     async checkinStatus(account, secrets) {
-      const r = await this.billingCall(account, secrets, [
+      const r = await this.authServiceCall(account, secrets, [
         "/billing/meter/checkin-activity-status",
         "/v2/billing/meter/checkin-activity-status",
         "/billing/meter/checkin-status",
         "/v2/billing/meter/checkin-status",
-      ], "{}");
+      ], "{}", { withDeviceToken: true });
       const d = (r.data && (r.data.data || r.data)) || null;
       const code = Number((r.data && r.data.code) ?? 0);
       if (!r.ok || !d || (code !== 0 && code !== 200)) {
@@ -2103,12 +2461,13 @@ function makeWorkBuddy(channelId) {
       };
     },
 
-    /** 每日签到领取：daily-checkin（code!=0 且幂等码/「已签到」文案 → already，不算失败） */
+    /** 每日签到领取：daily-checkin（code!=0 且幂等码/「已签到」文案 → already，不算失败）。
+     *  头同 checkinStatus（官方 AuthService 那套 + X-Device-Token，不带 Accept-Language）。 */
     async checkin(account, secrets) {
-      const r = await this.billingCall(account, secrets, [
+      const r = await this.authServiceCall(account, secrets, [
         "/billing/meter/daily-checkin",
         "/v2/billing/meter/daily-checkin",
-      ], "{}");
+      ], "{}", { withDeviceToken: true });
       const code = Number((r.data && r.data.code) ?? 0);
       const msg = String((r.data && (r.data.message || r.data.msg)) || r.message || "");
       const d = (r.data && (r.data.data || r.data)) || null;

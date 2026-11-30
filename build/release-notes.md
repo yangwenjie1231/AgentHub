@@ -1,3 +1,59 @@
+# v1.89.0 更新说明
+
+**积分查询与签到全部对齐官方实现 —— 余额显示更准，且不再发官方不发的请求。**
+
+依据：[yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel) 的
+`internal/upstream/resources.go` 与官方客户端对照文档（解包安装包逐函数比对）。
+
+## 一、积分查询换成官方的三个接口
+
+之前用的是 `/v2/billing/meter/get-user-resource`（带 `p_tcaca`）——**官方 5.8.3 起已不再调用这个接口**，
+它随时可能下线，而且只返回一部分包，**余额会偏小**。
+
+现在照官方发三个请求：
+
+| 接口 | 请求体 |
+| --- | --- |
+| `get-user-resource-summary` | `{}` |
+| `get-user-resource-paid-packages` | 付费包代码 + `Status:[0,3]` + `NeedRenewInfo` |
+| `get-user-resource-free-packages` | 免费包代码 + `Status:[0,3]` + 当天时间片 |
+
+配套细节也都对齐了：
+
+- **余额以汇总为准**，汇总查不到才用逐包合计
+- **国际版三个都发**；国内版汇总显示「纯免费号」时**不查付费包**（官方 `skipPaidForFreeUser`）
+- 单包额度：按天切片的包（`CapacityType 4`）取**当天切片额度**，否则取周期额度
+- 到期时刻：一次性包取 `DeductionEndTime`，刷新的包取 `CycleEndTime`
+- 包代码表用官方的完整清单（付费 10 个 / 免费 11 个，含 5.9 才有的 BuddyOne 会员）
+
+## 二、积分/签到的请求头修正
+
+官方积分和签到**不走请求框架**，用的是后台 `AuthService` 自己那套头：
+
+- UA 是 **`axios/1.16.1`**，不是 `WorkBuddy/x.y.z`
+- 不带 `X-Requested-With` / `X-Product` / `X-CodeBuddy-Request`
+- 积分查询带 `Accept-Language`（`zh`/`en`），签到不带
+- 5.11+ 补 `X-Client-Version/Platform/Product`；签到另带 `X-Device-Token`
+
+之前我们用「请求框架」那套头发积分和签到——官方从来不用这套，发错等于自称另一种客户端。
+
+## 三、签到流程按官方来
+
+- **先查状态再签**：活动没开（`active` 为假）不签、今天已签（`today_checked_in`）不签；
+  状态查不到时照常签（同官方）
+- **国际版不再签到**：官方产品开关 `DisableCheckin` 对国际版是 `true`，`UserGrowth` 也是 `false`
+  ——国际版**根本没有签到和成长任务**，官方客户端两条请求都不发
+
+## 关于「添加新账号自动激活」
+
+官方桌面端没有「导入账号」这个概念（它靠登录态直接用），所以这块没有对齐对象。
+我们保留的行为（登录后查一次积分 + 跑一次每日动作）是合理的，但已按上面的规则修正：
+国际版不会再发签到请求，加油包（一次性）与每日活跃三件事照旧。
+
+## 验证
+
+网关自测 **26 套全绿**，新增 `proxy-wb-credits-align`（10 项，用假上游逐字段验证
+三个接口的请求体、单包额度取法、到期取法、请求头形状、纯免费号跳过、国际版不签到）。
 # v1.88.0 更新说明
 
 **全部对齐官方客户端 5.11.x —— 修掉三处「官方不可能产生的组合」，并补上 11140 封号的主要诱因防御。**
@@ -807,6 +863,7 @@ AgentHub 原先的实现是：客户端给了 `conversation_id` 才透传，**�
 
 - AutoClaw 既是本版的用量数据源，也是反代网关里已有的渠道，两者互不影响。
 - README 的数据源清单已同步为 21 个。
+
 
 
 

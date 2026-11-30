@@ -226,14 +226,19 @@ async function checkinBatch({ channel, accountId, action, interactive }) {
         rows.push({ accountId: acc.id, channel: acc.channel, name: acc.name, uid: acc.uid, ok: false, message: `未知渠道 ${acc.channel}（适配器未注册）` });
         continue;
       }
-      // ⚠ workbuddy_ai 的「签到」动作**不再改道成 trial**。
-      // 旧实现（2026-09-17 依上游 issue #277「国际版没有签到体系」）把 checkin 整体
-      // 改走 trial，等于**从来没调用过 /v2/billing/meter/daily-checkin**——而每日积分
-      // 正是走 daily-checkin 领的；trial 是一次性加油包（领过即 14051「已领取」）。
-      // 反证：2026-10-23 实测该端点在 www.workbuddy.ai 存活（401），且同产品线的
-      // AutoBuddy 国际版实现（gateway/vendor/workbuddy_intl_daily.py）明确走
-      // 「探测 checkin-activity-status → 领 /v2/billing/meter/daily-checkin → 活跃三件事」。
-      // 现在三件事互补，都跑，结论取并集（daily-checkin 幂等，「已签到」不算失败）。
+      // ===== workbuddy_ai（国际版）的签到：按官方产品开关**跳过** =====
+      // 官方 product.json 对国际版设了 `DisableCheckin: true`、`UserGrowth: false`
+      // ——国际版**没有签到和成长任务**，官方客户端两条请求都不发。
+      // 依据 yreidev/workbuddy2api-panel 的 official-client.md（解包安装包比对）：
+      //   「产品开关 DisableCheckin 为真（国际版）时官方两条都不发，网关的签到同样跳过国际版号」
+      //   「DisableCheckin: true、UserGrowth: false：国际版没有签到和成长任务，网关对国际版账号也都跳过」
+      //
+      // ⚠ 历史纠正：2026-09-17 我按「上游 issue #277 国际版没有签到体系」把 checkin 改道成 trial；
+      //   2026-10-23 又因为「实测 /v2/billing/meter/daily-checkin 在 www.workbuddy.ai 存活（401）」
+      //   推翻成「三件事都跑」（签到 + 加油包 + 每日活跃）。**那个推理是错的**：
+      //   端点存活（回 401 而非 404）只说明路由存在，不说明官方客户端会调它。
+      //   官方明确不发——我们多发只会多一次写请求，正是风控想看的「非官方行为」。
+      // 现在：国际版**不签**；加油包（trial，一次性）与每日活跃三件事仍跑（那两条不是签到）。
       const isIntlWorkBuddy = acc.channel === "workbuddy_ai";
       const useAct = act;
       let secrets = store.accountSecrets(store.getAccount(acc.id));
@@ -246,11 +251,31 @@ async function checkinBatch({ channel, accountId, action, interactive }) {
         let r;
         if (useAct === "status") r = await ad.checkinStatus(acc, secrets);
         else if (useAct === "checkin") {
-          r = await ad.checkin(acc, secrets);
+          // ===== 国际版：官方 DisableCheckin=true → 不签（见上方注释）=====
+          // 直接给一个如实的结论，不发任何签到请求。加油包与每日活跃在下面单独跑。
+          let skipReason = isIntlWorkBuddy ? "国际版无签到活动（官方 DisableCheckin）" : "";
+          // ===== 国内版：官方流程「先查状态、按状态决定签不签」=====
+          // 依据 yreidev 的 official-client.md：「活动没开（active 为假）就不签，
+          // 今天已签（today_checked_in）也不签；状态查不到时照常签」。
+          // 旧实现直接调 checkin()，白白多发一次请求（活动没开时还必然失败），
+          // 与官方行为不一致——多发的写请求本身就是风控特征。
+          // 只对 workbuddy 启用：其它渠道（trae/zcode 等）的 checkinStatus 语义不同，不能套。
+          if (!skipReason && acc.channel === "workbuddy") {
+            const st = await ad.checkinStatus(acc, secrets).catch(() => null);
+            if (st && st.ok) {
+              if (st.active === false) skipReason = "签到活动未开启";
+              else if (st.checkedIn) skipReason = "今日已签到";
+            }
+          }
+          if (skipReason) {
+            r = { ok: true, already: true, unavailable: /未开启|无签到/.test(skipReason), message: skipReason, skipped: true };
+          } else {
+            r = await ad.checkin(acc, secrets);
+          }
           // 预刷新没赶上（或 refreshToken 刚被上游轮换）：刷新后重试一次，
           // 与对话链路 attemptChat 的 401 处理同款（single-flight，不重复刷）。
           // 预刷新已经换过 token 时不再刷第二次——那会白消耗一次 refresh_token 轮换
-          if (r && r.authError && secrets.token === tokenBefore) {
+          if (!skipReason && r && r.authError && secrets.token === tokenBefore) {
             const rr = await adapters.refreshTokenLocked(acc.channel, acc, secrets).catch(() => ({ ok: false }));
             if (rr.ok) {
               secrets = { ...secrets, token: rr.token, refreshToken: rr.refreshToken };
