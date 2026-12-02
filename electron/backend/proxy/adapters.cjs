@@ -5454,7 +5454,26 @@ function makeOpenaiCompat(row, opts) {
       }
       const list = (r.data && (Array.isArray(r.data) ? r.data : r.data.data)) || [];
       const models = list.map((m) => String((m && (m.id ?? m.model ?? m.name)) || "")).filter(Boolean);
-      return { ok: true, models };
+      // 上游 /v1/models 常带完整元数据（context_length / max_output_tokens / supports_* / credits）。
+      // 一并回传，让「从上游拉取」能自动填参数——用户不用再手工核对这些数字。
+      // 仍保留 models 数组（纯 id）：现有 UI 与自测都依赖它，这一路零行为变化。
+      const meta = {};
+      for (const m of list) {
+        const id = String((m && (m.id ?? m.model ?? m.name)) || "").trim();
+        if (!id) continue;
+        meta[id] = {
+          ...(m.name ? { name: String(m.name).slice(0, 64) } : {}),
+          ...(m.context_length != null ? { contextLength: Number(m.context_length) || 0 } : {}),
+          ...(m.max_output_tokens != null ? { maxOutputTokens: Number(m.max_output_tokens) || 0 } : {}),
+          ...(m.credits != null ? { credits: String(m.credits) } : {}),
+          ...(m.supports_reasoning != null ? { supportsReasoning: !!m.supports_reasoning } : {}),
+          ...(m.supports_tool_call != null ? { supportsTools: !!m.supports_tool_call } : {}),
+          ...(m.supports_images != null ? { supportsImages: !!m.supports_images } : {}),
+          ...(Array.isArray(m.reasoning_supported_efforts) ? { supportedEfforts: m.reasoning_supported_efforts.map(String) } : {}),
+          ...(m.reasoning_default_effort ? { defaultEffort: String(m.reasoning_default_effort) } : {}),
+        };
+      }
+      return { ok: true, models, meta };
     },
 
     /** 思考档位按该模型声明的支持集降级（与内置渠道同一个 util，档位词表也同源）：

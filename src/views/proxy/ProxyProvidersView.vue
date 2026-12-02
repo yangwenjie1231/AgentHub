@@ -453,6 +453,14 @@ async function confirmKeyPick() {
 const importOpen = ref(false);
 const importState = ref<"loading" | "ready" | "error">("loading");
 const importErr = ref("");
+/** 上游 /v1/models 回传的元数据；新增条目时直接带入，不必手工核对 */
+type UpstreamModelMeta = {
+  name?: string; contextLength?: number; maxOutputTokens?: number; credits?: string;
+  supportsReasoning?: boolean; supportsTools?: boolean; supportsImages?: boolean;
+  supportedEfforts?: string[]; defaultEffort?: string;
+};
+const upstreamMeta = ref<Record<string, UpstreamModelMeta>>({});
+
 const upstreamIds = ref<string[]>([]);
 // 拉取时的地址签名：改过之后再结果就"过期"了，直接应用会拿旧清单配新地址
 const importSig = ref("");
@@ -495,9 +503,11 @@ async function doImport() {
       return;
     }
     upstreamIds.value = (r.models || []).map(String);
+    upstreamMeta.value = (r && r.meta) || {};
     const g = importGroups.value;
-    // 新增默认不勾（用户可能只想看），已存在默认保持，下架默认保留——删除必须是显式动作
-    selAdd.value = new Set();
+    // 新增默认全选：用户点「从上游拉取」就是想同步新模型，默认不勾会让人以为"拉取成功但列表没更新"
+    //（界面上还得先手动去「新增」里逐个勾选，很容易漏）。删除仍是显式动作，保持原口径。
+    selAdd.value = new Set(g.added);
     selDrop.value = new Set(g.removed);
     importState.value = "ready";
   } catch (e) {
@@ -531,7 +541,22 @@ function applyImport() {
     // 上游真名常带命名空间（Qwen/Qwen2.5-72B 这类），而客户端名不能含 /（那是 slug 分隔符）：
     // 拆成「末段当客户端名、完整 id 当上游真名」，拉下来即可保存；末段撞名交给上面的重复提示
     const slash = id.lastIndexOf("/");
-    rows2.push(slash > 0 ? { ...blankRow(), model: id.slice(slash + 1), upstream: id } : { ...blankRow(), model: id });
+    const row = slash > 0 ? { ...blankRow(), model: id.slice(slash + 1), upstream: id } : { ...blankRow(), model: id };
+    // 把上游 /v1/models 的元数据直接带进来：上下文/输出/倍率/能力/思考档一次填好
+    const meta = upstreamMeta.value[id] || upstreamMeta.value[slash > 0 ? id.slice(slash + 1) : id];
+    if (meta) {
+      if (meta.contextLength) row.contextLength = String(meta.contextLength);
+      if (meta.maxOutputTokens) row.maxOutputTokens = String(meta.maxOutputTokens);
+      const rate = String(meta.credits || "").replace(/^x/, "");
+      if (rate && !Number.isNaN(Number(rate))) row.rate = rate;
+      row.caps = {
+        reasoning: !!meta.supportsReasoning,
+        tools: !!meta.supportsTools,
+        images: !!meta.supportsImages,
+      };
+      if (meta.supportedEfforts?.length) row.efforts = [...meta.supportedEfforts];
+    }
+    rows2.push(row);
   }
   modelRows.value = rows2;
   rowSel.value = new Set();
@@ -913,7 +938,7 @@ watch(
             <div v-if="importGroups.added.length" class="imp-group">
               <div class="imp-head">
                 <b>新增</b>
-                <span class="set-desc">默认不勾选，勾上的才加进清单</span>
+                <span class="set-desc">已默认全选并自动填入上游元数据；取消勾选即不加入</span>
                 <button class="btn-link btn-sm" @click="selAdd = new Set(importGroups.added)">全选</button>
                 <button class="btn-link btn-sm" @click="selAdd = new Set()">清空</button>
               </div>

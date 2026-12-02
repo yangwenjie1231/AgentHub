@@ -458,7 +458,17 @@ export const proxyProviderTest = (input: {
 }) => call<ProxyProviderTestResult>("proxy_provider_test", input as unknown as Record<string, unknown>);
 /** 拉上游 /v1/models：用该提供商号池里的 Key，因此必须先存过一次 Key */
 export const proxyProviderFetchModels = (id: string) =>
-  call<{ ok: boolean; models?: string[]; message?: string }>("proxy_provider_fetch_models", { id });
+  call<{
+    ok: boolean;
+    models?: string[];
+    /** 上游 /v1/models 的完整元数据（按模型 id 索引），新增条目时自动填入 */
+    meta?: Record<string, {
+      name?: string; contextLength?: number; maxOutputTokens?: number; credits?: string;
+      supportsReasoning?: boolean; supportsTools?: boolean; supportsImages?: boolean;
+      supportedEfforts?: string[]; defaultEffort?: string;
+    }>;
+    message?: string;
+  }>("proxy_provider_fetch_models", { id });
 
 /** 切号预检事实（确认框展示用）：目标客户端是否在运行 / 安装路径 / 切完是否自动重启 */
 export interface IdeSwitchProbe {
