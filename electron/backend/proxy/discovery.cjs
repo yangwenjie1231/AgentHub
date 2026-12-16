@@ -2250,6 +2250,41 @@ function wbHeaders(channel, extra) {
 }
 
 /**
+ * 登录发起授权的设备头（国内版 5.13.1 起官方 `app/main/server.js` 的 `device-report`
+ * 出站头提供者，按正则命中 `/auth/state$` 时附加）：
+ *   · X-Device-Id / X-Channel-Device-Id —— 同值小写 UUID v4（官方是 getStableDeviceId
+ *     返回的稳定设备 id，同一台机器恒定）
+ *   · X-Device-Name —— `encodeURIComponent(deviceName.slice(0,64))`，官方桌面端里就是
+ *     机器名；这里按 macOS 画像固定 `MacBook Pro`（与其它设备指纹口径一致）
+ *
+ * ⚠ 只对**国内版**发：国际版 5.12.4 暂未引入这三个头（官方对照文档明确写了）。
+ * 发多了就是「官方国际版不会产生的组合」。
+ *
+ * 设备 id 用账号域里已有的确定性派生（同一台机器/同一登录链路恒定），不是每次新随机——
+ * 官方是 stable device id，随机 id 会让上游看到「同一台机器每次登录都换设备」。
+ */
+function wbLoginDeviceHeaders(channel) {
+  if (channel !== "workbuddy") return {};
+  const crypto = require("node:crypto");
+  // 稳定种子：取本机 data 目录路径（安装级稳定），派生小写 UUID v4
+  let seed = "";
+  try { seed = String(require("../config.cjs").dataDir() || ""); } catch { seed = ""; }
+  if (!seed) seed = "agenthub-workbuddy-login";
+  const h = crypto.createHash("sha256").update(`agenthub:login-device:${seed}`).digest();
+  const b = Buffer.from(h.subarray(0, 16));
+  b[6] = (b[6] & 0x0f) | 0x40; // version 4
+  b[8] = (b[8] & 0x3f) | 0x80; // variant
+  const hex = b.toString("hex");
+  const devId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return {
+    "x-device-id": devId,
+    "x-channel-device-id": devId,
+    // 官方 encodeDeviceNameHeader：截断 64 字符后 URL 编码
+    "x-device-name": encodeURIComponent(String("MacBook Pro").slice(0, 64)),
+  };
+}
+
+/**
  * WorkBuddy 登录：向官方插件端点申请 state 与授权页地址，用户浏览器完成登录后，
  * 本进程按 state 轮询换 token（设备码式，无需回环端口，天然跨网络可用）
  */
@@ -2259,7 +2294,12 @@ async function beginWorkBuddyOAuth(channel, onDone) {
 
   const platform = (rules.get("headers.json")[channel] || {}).authPlatform || "workbuddy";
   const r = await adapters
-    .httpJson(`${base}/v2/plugin/auth/state?platform=${encodeURIComponent(platform)}`, { method: "POST", headers: wbHeaders(channel), body: "{}" })
+    .httpJson(`${base}/v2/plugin/auth/state?platform=${encodeURIComponent(platform)}`, {
+      method: "POST",
+      // 国内版 5.13.1 起官方发起授权另带设备头（见 wbLoginDeviceHeaders 注释）
+      headers: wbHeaders(channel, wbLoginDeviceHeaders(channel)),
+      body: "{}",
+    })
     .catch((e) => ({ ok: false, status: 0, data: null, message: String((e && e.message) || e) }));
   const d = (r.data && (r.data.data || r.data)) || null;
   const state = d && String(d.state || d.State || "");

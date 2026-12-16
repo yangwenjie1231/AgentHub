@@ -578,6 +578,27 @@ function classifyUpstream(e, planLimit, channel, model, settings) {
     };
   }
   if (/\b11102\b/.test(msg) || /service info not found/i.test(msg)) return { kind: "model_blocked", switchable: true, status: 404 };
+  // ===== WorkBuddy 业务码：额度类与模型池限额（2026-12-16 按官方 CLI 枚举补齐）=====
+  // 依据 yreidev/workbuddy2api-panel 的 internal/upstream/bizcode.go（解包内置 CLI 比对）：
+  //   · 14022 UsageLimitExceededDepartment（部门额度用完，CLI 2.181.0 起）
+  //   · 14023 UsageLimitEnterprisePackageExhausted（企业资源包用完，同上）
+  //     两者都属 isQuotaExhaustedError → 额度用完，冷却到次日 04:00（与 14001/14018 同档）
+  //   · 14024 UsageLimitExceededModelPool（模型池限额，CLI 2.185.0 起）
+  //     官方提示「该模型已到达使用限额，请切换其他模型」→ **只冷却账号×模型**，换模型照常可用。
+  //     绝不能当整号额度耗尽：那会把还有免费模型的号锁到次日。
+  // ⚠ 这几个码是 WorkBuddy 专有，但 classifyUpstream 是跨渠道共用的——用「数字出现在正文里」
+  //   判定即可，其它渠道不会产生这几个码，不会误伤。
+  if (/\b1402[23]\b/.test(msg)) {
+    // 部门/企业资源包额度用完：与 402 同档（次日 04:00 复活，余额刷新发现恢复会提前解冻）
+    return { kind: "credit", switchable: true, status: 402 };
+  }
+  if (/\b14024\b/.test(msg)) {
+    // 模型池限额：只摘这个模型
+    return {
+      kind: "model_rate", switchable: true, status: 429,
+      resetMs: parseRateResetMs(msg) || (e.retryAfterMs ? Date.now() + e.retryAfterMs : 0),
+    };
+  }
   // 输入过大（413 / 上游的「too long」族文案）：同一份 body 换任何账号都同错，
   // 归 prompt_too_long 走零动作透传，绝不能冷却账号——否则一次超大 prompt 会把整条池逐个罚掉。
   // 词表对齐 trae 的 INPUT_TOO_LARGE_MARKERS（大小写不敏感、中文原样匹配），
@@ -2045,4 +2066,3 @@ module.exports = { start, stop, stopAsync, drainAndStop, status, channelHealthSn
   nearModelIds,
   // 瞬时错误原地重发纯函数（自测断言用）
   retrySameAccountCount, retrySameAccountIntervalMs };
-

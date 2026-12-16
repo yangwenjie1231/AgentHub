@@ -269,23 +269,30 @@ const DEFAULTS = {
       // chat 出站 Origin/Referer 基域（originRefererFor 实证 CN=codebuddy.cn）
       origin: "https://www.codebuddy.cn",
       // 官方桌面端指纹（逆向实证）：三段式 UA 与 IDE 归属头组，少一项都可能被风控判为网关
-      // 版本对齐**官方更新接口实测**（2026-11-29：copilot.tencent.com/v2/update?
-      // platform=workbuddy-win32-x64-user → 5.11.3.43806934），内置 CLI **2.176.0**。
+      // 版本对齐**官方更新接口实测**（2026-12-16：copilot.tencent.com/v2/update?
+      // platform=workbuddy-win32-x64-user → 5.13.1.46203104），内置 CLI **2.185.0**。
       // ⚠ CLI 段必须用安装包内置版本，不要用 npm 最新版（理由见 workbuddy_ai 段注释）。
-      clientVersion: "5.11.3",
-      cliVersion: "2.176.0",
-      userAgent: "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
-      billingUA: "WorkBuddy/5.11.3",
+      clientVersion: "5.13.1",
+      cliVersion: "2.185.0",
+      userAgent: "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0",
+      billingUA: "WorkBuddy/5.13.1",
       ideName: "WorkBuddy",
       // 官方实发值（AutoBuddy CN 桌面端头组实证）
       productCode: "SaaS",
       // 国内版 applicationName 就是 WorkBuddy（国际版是 workbuddy-ai）
       clientProduct: "WorkBuddy",
       clientPlatform: "windows",
+      // OpenAI Node SDK 版本（X-Stainless-Package-Version）：5.13.1 / 5.12.4 起由 6.25.0 升到 7.39.0。
+      // 两域内置 CLI 同版（2026-12-14 实包核对）。
+      stainlessPackageVersion: "7.39.0",
+      stainlessRuntimeVersion: "v22.21.1",
+      // X-Agent-Core：内置 CLI 2.185.0（国内版 5.13.1）起对模型请求与联网搜索无条件附加 "agent-cli"。
+      // 国际版 5.12.4 内置的 2.181.0 **尚未引入**，故只在国内版配置里给（见 adapters 注释）。
+      agentCore: "agent-cli",
       modelsUrl: "https://copilot.tencent.com/console/enterprises/personal/models",
       // v3 客户端权威目录（主路，含倍率/能力/上下文元数据）：必须用三段式 CLI UA，否则 400 code 12403
       modelsV3Url: "https://copilot.tencent.com/v3/config",
-      catalogUA: "WorkBuddy/5.11.3 WorkBuddy/5.11.3 CLI/2.176.0",
+      catalogUA: "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0",
       // 登录/账号类插件端点的上游域（与计费域不同，必须单独给）
       pluginBase: "https://copilot.tencent.com",
       // 刷新渠道标识（两处口径不一致："plugin" 与 "workbuddy"，实测后固化）
@@ -300,9 +307,10 @@ const DEFAULTS = {
       billingBase: "https://www.workbuddy.ai",
       origin: "https://www.workbuddy.ai",
       // 版本三件套必须跟官方客户端同步更新——上游按它做渠道校验，过期即 400/11128。
-      // 取值来自官方**更新接口实测**（2026-11-29：www.workbuddy.ai/v2/update?
-      // platform=workbuddy-win32-x64-user → 5.11.7.44923190；CN 域同日为 5.11.3.43806934）
-      // 与安装包内置 CLI：**2.176.0**（官方桌面端 5.11.3/5.11.4/5.11.7 内置的都是这一版）。
+      // 取值来自官方**更新接口实测**（2026-12-16：www.workbuddy.ai/v2/update?
+      // platform=workbuddy-win32-x64-user → 5.12.5.46571376；CN 域同日为 5.13.1.46203104）
+      // 与安装包内置 CLI：国际版 **2.181.0**（2026-12-16 用 HTTP Range 直读 5.12.5 macOS 包内
+      // cli/package.json 实测确认），国内版 **2.185.0**。
       //
       // ⚠⚠ 铁律：UA 里的 CLI 段必须用**安装包内置**的版本，不能用 npm 上的最新版。
       //   依据 yreidev/workbuddy2api-panel 的 official-client.md（解包 macOS 安装包逐函数比对）：
@@ -311,11 +319,11 @@ const DEFAULTS = {
       //   本仓库曾发 5.9.4 + CLI 2.182.0（npm 值）——那是官方不可能产生的组合，
       //   等于自报一个不存在的客户端。2026-11-29 改为安装包内置的 2.176.0。
       //   升级时：桌面端版本取更新接口，CLI 版本取安装包 cli/product.json，两者必须成对。
-      clientVersion: "5.11.7",
-      cliVersion: "2.176.0",
+      clientVersion: "5.12.5",
+      cliVersion: "2.181.0",
       // 平台段必须 WorkBuddy AI，送错触发 403 code 11140 request illegal
-      userAgent: "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0",
-      billingUA: "WorkBuddy/5.11.7",
+      userAgent: "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
+      billingUA: "WorkBuddy/5.12.5",
       ideName: "WorkBuddy",
       // 官方客户端实发值就是 "SaaS"（抓包证实），不是 ideName
       productCode: "SaaS",
@@ -326,9 +334,15 @@ const DEFAULTS = {
       // X-Client-Platform 是 Node 的 process.platform 经 normalizePlatform 映射后的值
       // （darwin→macos、win32→windows），**不是**原始值。发 win32 是官方不会产生的组合。
       clientPlatform: "windows",
+      // OpenAI Node SDK 7.39.0（5.12.4 起由 6.25.0 升级，两域同版）
+      stainlessPackageVersion: "7.39.0",
+      stainlessRuntimeVersion: "v22.21.1",
+      // ⚠ 国际版**不发** X-Agent-Core：内置 CLI 2.181.0 尚未引入（国内版 2.185.0 才有）。
+      // 故意留空——补上会让国际版请求带一个官方国际版不会发的头。
+      agentCore: "",
       modelsUrl: "https://www.workbuddy.ai/console/enterprises/personal/models",
       modelsV3Url: "https://www.workbuddy.ai/v3/config",
-      catalogUA: "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0",
+      catalogUA: "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
       pluginBase: "https://www.workbuddy.ai",
       refreshSource: "plugin",
       deviceToken: "",
@@ -799,6 +813,9 @@ const FORCE_IDENTITY_FIELDS = [
   // 的身份数据，必须随代码升级生效——旧磁盘配置里的错值（如 product=workbuddy、
   // platform=win32）如果不强制覆盖，改了代码也不生效。
   "clientProduct", "clientPlatform",
+  // 5.13.x 新增：OpenAI SDK 版本（X-Stainless-Package-Version 由 6.25.0 → 7.39.0）与
+  // X-Agent-Core（仅国内版）。同样是身份数据，必须随代码升级生效。
+  "agentCore",
 ];
 
 function forceUpstreamIdentity(file, cur, defaults) {

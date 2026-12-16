@@ -205,6 +205,9 @@ async function main() {
     assert(/skipReason/.test(seg), "应走 skipReason 分支");
   });
 
+  // 关掉假上游：先强拆 keep-alive 连接再 close，否则 srv.close 会一直等这些连接
+  // （表现为进程挂住）。全部关完再用 process.exit，避免 libuv async 句柄断言。
+  srv.closeAllConnections && srv.closeAllConnections();
   await new Promise((r) => srv.close(r));
   console.log("");
   console.log(fail ? `RESULT: ${fail} failed` : "积分与签到官方对齐自测全过");

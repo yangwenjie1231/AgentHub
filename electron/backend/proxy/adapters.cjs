@@ -1514,12 +1514,18 @@ function makeWorkBuddy(channelId) {
         "x-client-product": c.clientProduct || (channelId === "workbuddy_ai" ? "workbuddy-ai" : "WorkBuddy"),
         "x-product-version": c.clientVersion || "5.11.7",
         "x-agent-runtime": "local-agent",
+        // X-Agent-Core：内置 CLI 2.185.0（国内版桌面端 5.13.1）起对模型请求与联网搜索
+        // **无条件**附加 "agent-cli"；国际版 5.12.4 内置的 2.181.0 尚未引入，不发。
+        // 所以取值来自渠道配置（国内版 agentCore="agent-cli"，国际版留空），不写死在这里——
+        // 写死会让国际版多出一个官方国际版不会发的头。
+        ...(c.agentCore ? { "x-agent-core": c.agentCore } : {}),
         // OpenAI SDK 的标准头族：官方桌面端每条请求都带（抓包实证），Buddy2api 也带。
         // 缺这一族会被判「不像官方客户端」——它标记的是「请求由 Node 的官方 OpenAI SDK 发出」。
+        // 版本：5.13.1 / 5.12.4 起官方由 6.25.0 升到 7.39.0（两域同版，2026-12-14 实包核对）
         "x-stainless-arch": "x64",
         "x-stainless-lang": "js",
         "x-stainless-os": "Windows",
-        "x-stainless-package-version": c.stainlessPackageVersion || "6.25.0",
+        "x-stainless-package-version": c.stainlessPackageVersion || "7.39.0",
         "x-stainless-retry-count": "0",
         "x-stainless-runtime": "node",
         "x-stainless-runtime-version": c.stainlessRuntimeVersion || "v22.21.1",
@@ -1902,11 +1908,17 @@ function makeWorkBuddy(channelId) {
             const msgStr = String(data.error.message || "");
             // 6004 是模型级限频（HTTP 429 语义），文案里没有 credit/quota 字样——
             // 旧映射会把它归 502，客户端按服务故障重试；这里显式归 429
-            const status = codeNum === 402 || /insufficient|credit|quota|balance/i.test(msgStr) ? 402
-              : codeNum === 4008 || codeNum === 6004 ? 429
-              : 502;
+            // 14022/14023（部门/企业资源包额度用完）与 402 同档：额度耗尽，不是服务故障
+            // 14024（模型池限额）与 6004 同档：只摘这个模型，换模型照常可用
+            const isQuota = codeNum === 402 || codeNum === 14022 || codeNum === 14023 ||
+              /insufficient|credit|quota|balance/i.test(msgStr);
+            const isModelRate = codeNum === 4008 || codeNum === 6004 || codeNum === 14024;
+            const status = isQuota ? 402 : isModelRate ? 429 : 502;
             if (status === 402) result.planLimit = true;
-            emit({ type: "error", status, code: codeNum, message: msgStr || "insufficient credits" });
+            // message 里带上业务码：流内错误帧的 message 常常是空的或纯中文，
+            // server 侧 classifyUpstream 靠正文里的数字认 14024/14022 这类码
+            const label = codeNum ? `code ${codeNum}${msgStr ? "：" + msgStr : ""}` : (msgStr || "insufficient credits");
+            emit({ type: "error", status, code: codeNum, message: label });
             return;
           }
           const choice = Array.isArray(data.choices) && data.choices[0];

@@ -53,19 +53,24 @@ async function main() {
   rules.init();
 
   console.log("1. CLI 段 = 安装包内置版本（不是 npm 最新版）");
-  await T("两区 cliVersion 都是 2.176.0（5.11.3/5.11.4/5.11.7 内置）", () => {
-    assert(D.workbuddy_ai.cliVersion === "2.176.0", "国际版 CLI 应为 2.176.0，实际 " + D.workbuddy_ai.cliVersion);
-    assert(D.workbuddy.cliVersion === "2.176.0", "国内版 CLI 应为 2.176.0，实际 " + D.workbuddy.cliVersion);
-  });
-  await T("UA 里的 CLI 段与 cliVersion 一致（不出现 npm 的 2.18x）", () => {
+  // ⚠ 不在这里写死具体版本号（FORK.md 第十节教训：写死会让「上游换版本」变成「自测变红」，
+  // 逼人改测试而不是改配置）。这里只校验**形状与内部自洽**，具体值由
+  // tools/proxy-client-version-selftest.cjs 的在线自检盯。
+  await T("两区 cliVersion 都是「安装包内置」的 2.x 形态（不是 npm 的 2.19x 最新版）", () => {
     for (const [name, cfg] of [["AI", D.workbuddy_ai], ["CN", D.workbuddy]]) {
-      assert(String(cfg.userAgent).includes(`CLI/${cfg.cliVersion}`), `${name} UA 缺 CLI 段: ${cfg.userAgent}`);
-      assert(!/CLI\/2\.18[0-9]/.test(cfg.userAgent), `${name} UA 混入了 npm CLI 版本: ${cfg.userAgent}`);
+      assert(/^2\.\d{3}\.\d+$/.test(cfg.cliVersion), `${name} CLI 版本形态不对: ${cfg.cliVersion}`);
+      // npm 上 2.186+ 是桌面端尚未内置的版本；官方内置一直落后 npm 若干版
+      assert(Number(cfg.cliVersion.split(".")[1]) < 195, `${name} CLI 疑似用了 npm 最新版: ${cfg.cliVersion}`);
     }
   });
-  await T("桌面端版本与 UA 自洽（5.11.x）", () => {
+  await T("UA 里的 CLI 段与 cliVersion 一致", () => {
     for (const [name, cfg] of [["AI", D.workbuddy_ai], ["CN", D.workbuddy]]) {
-      assert(/^5\.11\.\d+$/.test(cfg.clientVersion), `${name} clientVersion 应为 5.11.x: ${cfg.clientVersion}`);
+      assert(String(cfg.userAgent).includes(`CLI/${cfg.cliVersion}`), `${name} UA 缺 CLI 段: ${cfg.userAgent}`);
+    }
+  });
+  await T("桌面端版本与 UA 自洽（5.1x 形态）", () => {
+    for (const [name, cfg] of [["AI", D.workbuddy_ai], ["CN", D.workbuddy]]) {
+      assert(/^5\.\d{1,2}\.\d+$/.test(cfg.clientVersion), `${name} clientVersion 形态不对: ${cfg.clientVersion}`);
       assert(String(cfg.userAgent).includes(cfg.clientVersion), `${name} UA 与 clientVersion 不一致`);
       assert(cfg.catalogUA === cfg.userAgent, `${name} catalogUA 应与 userAgent 同源`);
       assert(cfg.billingUA === `WorkBuddy/${cfg.clientVersion}`, `${name} billingUA 应为单段: ${cfg.billingUA}`);
