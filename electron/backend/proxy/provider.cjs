@@ -110,6 +110,12 @@ function normalizeModels(raw) {
     out.push({
       model,
       upstream: String(e.upstream || model).trim() || model,
+      // 同一提供商内的上游模型降级链：主 upstream 报「模型不可用」（如中转站的
+      // model_unavailable / 11158）时，按顺序换下一个上游模型名重发，仍走同一个渠道与 Key。
+      // 与「跨渠道故障转移」正交：那条管渠道整体不可用，这条管同一家上游某个模型挂掉。
+      ...(Array.isArray(e.upstreamFallbacks) && e.upstreamFallbacks.length
+        ? { upstreamFallbacks: e.upstreamFallbacks.map((s) => String(s || "").trim()).filter(Boolean) }
+        : {}),
       ...(aliases.list.length ? { aliases: aliases.list } : {}),
       ...(reasoning ? { reasoning } : {}),
       name: e.name ? String(e.name).slice(0, 64) : undefined,

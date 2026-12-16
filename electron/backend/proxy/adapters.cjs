@@ -5431,6 +5431,19 @@ function makeOpenaiCompat(row, opts) {
       return entryByClient.get(stripPrefix(clientModel).toLowerCase()) || null;
     },
 
+    /** 该客户端模型名可用的上游名有序列表：主 upstream 在前，upstreamFallbacks 依次在后。
+     *  用于「同一家上游某个模型名不可用时换名重发」——与跨渠道故障转移正交。 */
+    upstreamChainFor(clientModel) {
+      const e = entryByClient.get(stripPrefix(clientModel).toLowerCase());
+      if (!e) return null;
+      const list = [e.upstream];
+      for (const u of (e.entry && Array.isArray(e.entry.upstreamFallbacks) ? e.entry.upstreamFallbacks : [])) {
+        const s = String(u || "").trim();
+        if (s && !list.some((x) => x.toLowerCase() === s.toLowerCase())) list.push(s);
+      }
+      return list;
+    },
+
     models() {
       return entries.map((e) => e.client);
     },
@@ -5500,13 +5513,66 @@ function makeOpenaiCompat(row, opts) {
       return withNative(out, body, "openai_compat", row);
     },
 
+    /** 覆盖 rewriteBody 里的 upstream：用于上游名降级链的第 2..N 次尝试 */
+    rewriteBodyWith(model, body, upstreamName) {
+      const out = this.rewriteBody(model, body);
+      if (upstreamName) out.model = upstreamName;
+      return out;
+    },
+
     async chat(ctx) {
       return this.chatOpenai(ctx);
     },
 
-    /** OpenAI 协议 1:1 透传 */
+    /** OpenAI 协议 1:1 透传；带**同渠道上游名降级链**：
+     *  主 upstream 报「模型不可用」（中转站 model_unavailable / 上游 11158 这类**换号也没用**的错误）
+     *  时，按 upstreamFallbacks 换下一个上游名重发，仍走同一个 Key。这样
+     *  `global:deepseek-v4.1-flash` 挂掉能立刻落到 `cn:deepseek-v4.1-flash`，
+     *  而不是把整个渠道判死、跳到别的渠道去。
+     *  只对「模型不可用」这一档降级：限流/欠费/鉴权是账号或额度问题，换模型名救不了。 */
     async chatOpenai({ secrets, model, body, emit }) {
-      const payload = JSON.stringify(this.rewriteBody(model, body));
+      const chain = this.upstreamChainFor(model) || [this.upstreamFor(model)];
+      let lastErr = null;
+      for (let i = 0; i < chain.length; i++) {
+        const upstreamName = chain[i];
+        const isLast = i === chain.length - 1;
+        let modelUnavailable = false;
+        const emitGuarded = (ev) => {
+          if (ev && ev.type === "error" && isModelUnavailableError(ev)) {
+            modelUnavailable = true;
+            lastErr = ev;
+            return; // 先吞掉，换名重试；最后一次才放出去
+          }
+          emit(ev);
+        };
+        let result;
+        try {
+          result = await this.chatOnce(upstreamName, { secrets, model, body, emit: emitGuarded });
+        } catch (e) {
+          // 非 2xx 在 fetchStream 里就抛了（带 status/body），走不到 emit 路径。
+          // 「模型在这家上游不可用」这一档同样要换名重试，其余错误照常上抛。
+          if (isModelUnavailableThrow(e) && !isLast) {
+            lastErr = e;
+            continue;
+          }
+          throw e;
+        }
+        if (!modelUnavailable) return result;
+        // 换名重发：不额外发事件（emit 词表只有 delta/usage/finish/error），
+        // 可观测性由上游错误链的最终结果与 server 侧记账承担。
+      }
+      // 全链都不可用：把最后一次的模型不可用错误如实抛出（仍是可切换错误，交给外层跳渠道）
+      if (lastErr) {
+        if (lastErr instanceof Error) throw lastErr;
+        emit(lastErr);
+        return { status: lastErr.status || 503, planLimit: false };
+      }
+      return { status: 503, planLimit: false };
+    },
+
+    /** 单次上游尝试（指定上游模型名）；返回 { status, planLimit } */
+    async chatOnce(upstreamName, { secrets, model, body, emit }) {
+      const payload = JSON.stringify(this.rewriteBodyWith(model, body, upstreamName));
       // 首字节预算按 prompt 规模给（与内置渠道同一条口径），不再吃 fetchStream 的固定 30s 缺省
       const { resp, cancelTimer } = await fetchStream(chatUrl, {
         method: "POST", headers: this.headers(secrets), body: payload,
@@ -5581,6 +5647,23 @@ function makeOpenaiCompat(row, opts) {
       return { uid: "", name: "" };
     },
   };
+}
+
+/** 「该模型在这家上游不可用」——**换号也没用**的一档，可以换上游模型名重试。
+ *  中转站的实测形状：400 + code=model_unavailable + gateway_hint 里带 model_blocked / 11158。
+ *  刻意不含限流（429）、欠费（402）、鉴权（401）：那三类换模型名救不了，交给外层换号/换渠道。 */
+function isModelUnavailableError(ev) {
+  if (!ev || ev.type !== "error") return false;
+  const text = `${ev.code || ""} ${ev.message || ""}`;
+  if (/model_unavailable|model_blocked|model not allowed|not allowed for account type|11158/i.test(text)) return true;
+  return false;
+}
+
+/** 同上，但用于 fetchStream 抛出的异常对象（带 status + body 原文） */
+function isModelUnavailableThrow(e) {
+  if (!e) return false;
+  const text = `${e.status || ""} ${e.body || ""} ${e.message || ""}`;
+  return /model_unavailable|model_blocked|model not allowed|not allowed for account type|11158/i.test(text);
 }
 
 /** 中转站的 usage 归一：完整对象照旧透传（保留 prompt_tokens_details.cached_tokens 等扩展字段），

@@ -74,6 +74,8 @@ type ModelRow = {
   _rid: number;
   model: string;
   upstream: string;
+  /** 同一提供商内的上游名降级链（逗号分隔）：主 upstream 报「模型不可用」时按序换名重发 */
+  upstreamFallbacks: string;
   aliases: string[];
   contextLength: string;
   maxOutputTokens: string;
@@ -86,7 +88,7 @@ let rowSeq = 0;
 
 /** 空行：给"添加模型"用 */
 function blankRow(): ModelRow {
-  return { _rid: ++rowSeq, model: "", upstream: "", aliases: [], contextLength: "", maxOutputTokens: "", rate: "", caps: {}, efforts: [] };
+  return { _rid: ++rowSeq, model: "", upstream: "", upstreamFallbacks: "", aliases: [], contextLength: "", maxOutputTokens: "", rate: "", caps: {}, efforts: [] };
 }
 
 /** 存库形状 → 表格行（字符串简写与历史缺字段都在这一步补齐，写回时再统一收敛） */
@@ -96,6 +98,7 @@ function toRow(m: ProxyProviderModel): ModelRow {
     _rid: ++rowSeq,
     model: String(o.model || ""),
     upstream: String(o.upstream || ""),
+    upstreamFallbacks: Array.isArray(o.upstreamFallbacks) ? o.upstreamFallbacks.join(", ") : "",
     aliases: Array.isArray(o.aliases) ? o.aliases.map(String) : [],
     contextLength: o.contextLength ? String(o.contextLength) : "",
     maxOutputTokens: o.maxOutputTokens ? String(o.maxOutputTokens) : "",
@@ -112,6 +115,8 @@ function rowToModel(r: ModelRow): ProxyProviderModel {
   const upstream = (r.upstream || "").trim();
   const out: Record<string, unknown> = { model: (r.model || "").trim() };
   if (upstream && upstream !== out.model) out.upstream = upstream;
+  const fb = String(r.upstreamFallbacks || "").split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+  if (fb.length) out.upstreamFallbacks = [...new Set(fb)];
   const aliases = (r.aliases || []).map((a) => String(a).trim()).filter((a) => a && a.toLowerCase() !== String(out.model).toLowerCase());
   if (aliases.length) out.aliases = [...new Set(aliases)];
   if (Number(r.contextLength) > 0) out.contextLength = Number(r.contextLength);
@@ -775,6 +780,12 @@ watch(
                   <input :value="m.aliases.join(', ')" class="input mono m-alias" placeholder="别名，逗号分隔"
                          @input="setAliases(m, ($event.target as HTMLInputElement).value)" />
                   <input v-model="m.upstream" class="input mono m-up" placeholder="上游真名（缺省同模型名）" />
+                </div>
+                <div class="m-line m-sub">
+                  <label class="m-fb" title="同一提供商内的上游名降级链：主上游报「模型不可用」时按顺序换名重发，仍用同一个 Key">
+                    <span class="m-fb-label">上游降级</span>
+                    <input v-model="m.upstreamFallbacks" class="input mono" placeholder="如 cn:deepseek-v4.1-flash（逗号分隔）" />
+                  </label>
                 </div>
                 <div class="m-line m-sub">
                   <label class="m-num">上下文<input v-model="m.contextLength" class="input mono" type="number" placeholder="128000" /></label>

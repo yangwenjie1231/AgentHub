@@ -562,6 +562,9 @@ export type ProxyProviderModel = string | {
   model: string;
   /** 上游真实模型名，缺省 = model。`slug/model` 路由时发给上游的是这个 */
   upstream?: string;
+  /** 同一提供商内的上游名降级链：主 upstream 报「模型不可用」（model_unavailable / 11158）时
+   *  按顺序换名重发，仍走同一个渠道与 Key。与跨渠道故障转移正交。 */
+  upstreamFallbacks?: string[];
   /** 额外的可请求名：原名与别名都命中同一上游模型，但别名不出现在 /v1/models */
   aliases?: string[];
   /** 思考档位声明：supportedEfforts 决定客户端要的档位能否原样透传，不支持时按此降级 */
