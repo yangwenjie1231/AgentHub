@@ -116,6 +116,15 @@ CREATE TABLE IF NOT EXISTS model_cooldowns (
   reason TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (acc_id, model)
 );
+-- 上游模型名不可用冷却（provider × 上游名）：中转站 model_unavailable / 11158 后
+-- 该上游名在 until 之前不再被请求，直接走 upstreamFallbacks 的下一项（不罚账号）。
+CREATE TABLE IF NOT EXISTS upstream_cooldowns (
+  provider TEXT NOT NULL,
+  upstream TEXT NOT NULL,
+  until INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (provider, upstream)
+);
 CREATE TABLE IF NOT EXISTS usage_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts INTEGER NOT NULL,
@@ -749,6 +758,7 @@ function deleteProvider(id) {
   if (!getProvider(id)) return false;
   for (const acc of db.prepare("SELECT id FROM accounts WHERE channel = ?").all(String(id))) removeAccount(acc.id);
   const n = db.prepare("DELETE FROM agents WHERE id = ?").run(String(id)).changes;
+  db.prepare("DELETE FROM upstream_cooldowns WHERE provider = ?").run(String(id));
   invalidateChannels();
   return n > 0;
 }
@@ -1716,6 +1726,38 @@ function deleteModelCooldowns(accId, model) {
   else db.prepare("DELETE FROM model_cooldowns WHERE acc_id = ?").run(String(accId));
 }
 
+// ===== 上游模型名不可用冷却（provider × 上游名）=====
+/** 中转站报 model_unavailable / 11158（该模型在这家上游不可用，换号也没用）后，
+ *  把这个「provider + 上游模型名」冷却一段时间：期间直接走 upstreamFallbacks 的下一项。
+ *  与账号级 / 账号×模型级冷却不是一回事（账号没问题），所以单独一张表。 */
+
+function upstreamCooldownUntil(provider, upstream) {
+  open();
+  const r = db
+    .prepare("SELECT until FROM upstream_cooldowns WHERE provider = ? AND upstream = ?")
+    .get(String(provider), String(upstream).toLowerCase());
+  return r && r.until > Date.now() ? r.until : 0;
+}
+
+function upsertUpstreamCooldown(provider, upstream, until, reason) {
+  open();
+  db.prepare(
+    "INSERT INTO upstream_cooldowns (provider, upstream, until, reason) VALUES (?,?,?,?) " +
+    "ON CONFLICT(provider, upstream) DO UPDATE SET until = excluded.until, reason = excluded.reason"
+  ).run(String(provider), String(upstream).toLowerCase(), Math.max(0, Number(until) || 0), String(reason || "").slice(0, 200));
+}
+
+function deleteUpstreamCooldown(provider, upstream) {
+  open();
+  db.prepare("DELETE FROM upstream_cooldowns WHERE provider = ? AND upstream = ?").run(String(provider), String(upstream).toLowerCase());
+}
+
+function listUpstreamCooldowns() {
+  open();
+  db.prepare("DELETE FROM upstream_cooldowns WHERE until <= ?").run(Date.now());
+  return db.prepare("SELECT provider, upstream, until, reason FROM upstream_cooldowns").all();
+}
+
 /** 一致性快照导出：VACUUM INTO 生成单文件干净库（含 WAL 里未 checkpoint 的事务）。
  *  在线备份用——直接拷 stats.db 会丢掉 WAL 中的最近写入 */
 function vacuumInto(target) {
@@ -1741,6 +1783,7 @@ module.exports = {
   setCreditPackages, listCreditPackages, listAllCreditPackages,
   insertOpLog, listOpLogs, listOpLogOps, exportOpLogRows,
   listModelCooldowns, upsertModelCooldown, deleteModelCooldowns,
+  upstreamCooldownUntil, upsertUpstreamCooldown, deleteUpstreamCooldown, listUpstreamCooldowns,
   snapshotCredits,
   insertUsage, statsToday, statsTrend, statsTop, statsDetail, recentRequests,
   normRange, pickGranularity, statsOverview, statsSummary, statsSeries, statsTopRich,

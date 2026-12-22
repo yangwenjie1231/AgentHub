@@ -302,6 +302,11 @@ function defaultConfig() {
       retrySameAccountIntervalMs: 1000, // 同账号原地重发退避间隔（毫秒，200~10000）
       rateRetryDelayMs: 1000,      // 无明示重置时间的 429 同号退避基数（毫秒，实际延迟带 ±15% 抖动；
                                    // 1000~15000。上游窗口更长时调大比「冷却换号」划算）
+      weakNetworkMode: false,      // 弱网宽容模式：网络环境差时打开——四段超时统一放大 4 倍；
+                                   // 网络错误/超时同账号按 1s→2s→4s 延迟重试（至少 3 次）。默认关。
+      upstreamModelCooldownMs: 3600000, // 上游模型名不可用（model_unavailable / 11158）后的冷却时长：
+                                   // 期间直接走 upstreamFallbacks 的下一项，不再每次先撞一遍已知不可用的上游名。
+                                   // 缺省 1 小时；0 = 关闭该冷却
       dedupeSameBody: true,        // 同 body 请求去重排队：客户端快速重试时，后来的请求等前一个结束再发
                                    // （防风控识别为反代：同一账号连发同一份内容是最典型的机器特征；
                                    // 关掉后并发重试会全部并行打到上游，也更容易把上游拦截窗口续期）

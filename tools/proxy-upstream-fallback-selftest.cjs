@@ -130,6 +130,24 @@ function ok(name, cond, extra) {
   ok("拿到了正文", r.content.includes("OK"), r.content);
   ok("没有把 model_unavailable 抛给客户端", !r.events.some((e) => e.type === "error"), JSON.stringify(r.events.filter((e) => e.type === "error")));
 
+  // 2.1b 冷却：global 报不可用后应被记冷却；下一次直接走 cn，不再先撞 global
+  console.log("2.1b 上游模型名冷却");
+  const cd = store.upstreamCooldownUntil("fb", "global:ds");
+  ok("global 报不可用后记冷却（默认约 1 小时）", cd > Date.now() && cd <= Date.now() + 3600000 + 5000, String(cd - Date.now()));
+  seen.length = 0;
+  r = await run();
+  ok("第二次直接走 cn（不再请求 global）", JSON.stringify(seen) === JSON.stringify(["cn:ds"]), JSON.stringify(seen));
+  ok("第二次仍成功", !r.thrown && r.result.status === 200);
+  // 冷却过期 → 重新按主链先试 global
+  store.upsertUpstreamCooldown("fb", "global:ds", Date.now() - 1000, "expired");
+  store.deleteUpstreamCooldown("fb", "cn:ds");
+  seen.length = 0;
+  r = await run();
+  ok("冷却过期后重新先试 global", JSON.stringify(seen) === JSON.stringify(["global:ds", "cn:ds"]), JSON.stringify(seen));
+  // 清掉冷却，继续后面的场景
+  store.deleteUpstreamCooldown("fb", "global:ds");
+  store.deleteUpstreamCooldown("fb", "cn:ds");
+
   // 2.2 全链不可用 → 如实报错（抛异常或返回错误事件，二选一都必须发生）
   mode = "both-dead";
   seen.length = 0;
@@ -139,11 +157,17 @@ function ok(name, cond, extra) {
     r.thrown ? "thrown: " + r.thrown.message.slice(0, 80) : JSON.stringify(r.events.filter((e) => e.type === "error")));
 
   // 2.3 鉴权错误不触发换名
+  store.deleteUpstreamCooldown("fb", "global:ds");
+  store.deleteUpstreamCooldown("fb", "cn:ds");
   mode = "auth-error";
   seen.length = 0;
   r = await run();
   ok("401 不换上游名（只打一次）", JSON.stringify(seen) === JSON.stringify(["global:ds"]), JSON.stringify(seen));
   ok("401 如实上抛", !!r.thrown && /401/.test(r.thrown.message), r.thrown ? r.thrown.message.slice(0, 80) : "未抛出");
+
+  // 2.4 模型不可用的错误分类：不是 fatal（否则整条链终止，连内置渠道都兜不住）
+  const cls = adapters.get("fb").classifyError(Object.assign(new Error("上游 HTTP 400"), { body: '{"error":{"code":"model_unavailable"}}' }));
+  ok("model_unavailable 判为可切换、不罚号", !!cls && cls.switchable === true && cls.kind === "model_config", JSON.stringify(cls));
 
   await new Promise((res) => setTimeout(res, 100));
   fake.close();

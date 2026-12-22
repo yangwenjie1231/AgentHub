@@ -47,10 +47,19 @@ const FIRST_BYTE_MAX_MS = 180000; // 首字节预算封顶（超长 prompt 的 p
 const FIRST_BYTE_PER_10K_MS = 1000; // 每 1 万输入 token 追加的预算
 const STREAM_IDLE_MS = 300000; // 流中读超时 300s
 
-/** 从配置读取超时值（0/缺省/非法 → 内置默认；保证可运行时调整且不被脏配置打穿） */
+/** 从配置读取超时值（0/缺省/非法 → 内置默认；保证可运行时调整且不被脏配置打穿）。
+ *  弱网宽容模式（proxy.weakNetworkMode）：网络环境差时把四段超时统一放大，
+ *  让一次网络抖动不至于把正常生成掐断（倍数固定 4×，不额外增加配置项）。 */
+const WEAK_NET_TIMEOUT_SCALE = 4;
+const WEAK_NET_TIMEOUT_KEYS = new Set(["firstByteBaseMs", "firstByteMaxMs", "streamIdleMs", "httpJsonTimeoutMs"]);
+
 function timeoutMs(key, fallback) {
-  const n = Number((proxyConfig() || {})[key]);
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+  const c = proxyConfig() || {};
+  const n = Number(c[key]);
+  const base = Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+  return c.weakNetworkMode === true && WEAK_NET_TIMEOUT_KEYS.has(key)
+    ? Math.round(base * WEAK_NET_TIMEOUT_SCALE)
+    : base;
 }
 
 /** 估算输入规模（按序列化字符数折算 token，中英混排约 3 字符/token；宁高勿低，避免误杀超大 prompt） */
@@ -5456,6 +5465,19 @@ function makeOpenaiCompat(row, opts) {
       return list;
     },
 
+    /** 渠道级错误分类：中转站的「该模型在这家上游不可用」（400 model_unavailable / 11158 等）。
+     *  它不是账号问题（换号也没用），也不是参数问题（换个模型就能用）——按 model_config 档
+     *  （switchable、不罚号、不记错）处理，交给外层继续换渠道；否则 400 会被通用分类判成 fatal，
+     *  整条链终止，连 trae/workbuddy 都兜不住。 */
+    classifyError(e) {
+      if (!e) return null;
+      const text = `${e.body || ""} ${e.message || ""}`;
+      if (/model_unavailable|model not allowed for account type|\b11158\b/i.test(text)) {
+        return { kind: "model_config", switchable: true, status: 502 };
+      }
+      return null;
+    },
+
     models() {
       return entries.map((e) => e.client);
     },
@@ -5543,7 +5565,11 @@ function makeOpenaiCompat(row, opts) {
      *  而不是把整个渠道判死、跳到别的渠道去。
      *  只对「模型不可用」这一档降级：限流/欠费/鉴权是账号或额度问题，换模型名救不了。 */
     async chatOpenai({ secrets, model, body, emit }) {
-      const chain = this.upstreamChainFor(model) || [this.upstreamFor(model)];
+      const fullChain = this.upstreamChainFor(model) || [this.upstreamFor(model)];
+      // 上游名冷却：刚报过 model_unavailable 的上游名在冷却期内直接跳过，
+      // 下一次请求直接走 upstreamFallbacks 的下一项（不再每次先撞一遍已知不可用的 global）。
+      const alive = fullChain.filter((u) => store.upstreamCooldownUntil(row.id, u) <= Date.now());
+      const chain = alive.length ? alive : fullChain; // 全在冷却时仍按原链兜底试一次，避免永远 503
       let lastErr = null;
       for (let i = 0; i < chain.length; i++) {
         const upstreamName = chain[i];
@@ -5563,13 +5589,18 @@ function makeOpenaiCompat(row, opts) {
         } catch (e) {
           // 非 2xx 在 fetchStream 里就抛了（带 status/body），走不到 emit 路径。
           // 「模型在这家上游不可用」这一档同样要换名重试，其余错误照常上抛。
-          if (isModelUnavailableThrow(e) && !isLast) {
-            lastErr = e;
-            continue;
+          if (isModelUnavailableThrow(e)) {
+            markUpstreamCooldown(row.id, upstreamName, String(e.message || "").slice(0, 120));
+            if (!isLast) { lastErr = e; continue; }
+            throw e;
           }
           throw e;
         }
-        if (!modelUnavailable) return result;
+        if (!modelUnavailable) {
+          clearUpstreamCooldown(row.id, upstreamName);
+          return result;
+        }
+        markUpstreamCooldown(row.id, upstreamName, String((lastErr && lastErr.message) || "").slice(0, 120));
         // 换名重发：不额外发事件（emit 词表只有 delta/usage/finish/error），
         // 可观测性由上游错误链的最终结果与 server 侧记账承担。
       }
@@ -5676,6 +5707,32 @@ function isModelUnavailableThrow(e) {
   if (!e) return false;
   const text = `${e.status || ""} ${e.body || ""} ${e.message || ""}`;
   return /model_unavailable|model_blocked|model not allowed|not allowed for account type|11158/i.test(text);
+}
+
+/** 上游模型名不可用冷却时长（毫秒）：proxy.upstreamModelCooldownMs，缺省 1 小时。
+ *  报一次 model_unavailable 后这段时间内不再请求该上游名，直接走 upstreamFallbacks 的下一项。 */
+const UPSTREAM_COOLDOWN_DEFAULT_MS = 3600000;
+function upstreamCooldownMs() {
+  const n = Number((proxyConfig() || {}).upstreamModelCooldownMs);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : UPSTREAM_COOLDOWN_DEFAULT_MS;
+}
+
+/** 记一次上游模型名不可用：写库（跨重启有效），过期自动失效 */
+function markUpstreamCooldown(providerId, upstreamName, reason) {
+  try {
+    const until = Date.now() + upstreamCooldownMs();
+    store.upsertUpstreamCooldown(providerId, upstreamName, until, reason || "model_unavailable");
+    try {
+      require("./oplog.cjs").log("warn", "上游模型冷却",
+        `${providerId} 的上游模型 ${upstreamName} 报不可用，冷却 ${Math.round(upstreamCooldownMs() / 60000)} 分钟（期间直接走降级链下一项）`,
+        { channel: providerId });
+    } catch { /* 日志不可用则忽略 */ }
+  } catch { /* 库不可用则忽略：只是少一层跳过 */ }
+}
+
+/** 该上游名成功一次 → 清掉冷却记录（下次仍按主链先试） */
+function clearUpstreamCooldown(providerId, upstreamName) {
+  try { store.deleteUpstreamCooldown(providerId, upstreamName); } catch { /* 忽略 */ }
 }
 
 /** 中转站的 usage 归一：完整对象照旧透传（保留 prompt_tokens_details.cached_tokens 等扩展字段），

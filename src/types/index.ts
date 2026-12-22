@@ -370,6 +370,11 @@ export interface ProxyConfig {
   channelEnabled: Record<string, boolean>;
   /** 生态接入默认模型（注册进 CC Switch 时使用，缺省取 fallbackModel） */
   ccSwitchModel: string;
+  /** 弱网宽容模式：网络环境差时打开——四段超时统一放大 4 倍；网络错误/超时同账号按 1s→2s→4s 延迟重试 */
+  weakNetworkMode?: boolean;
+  /** 上游模型名不可用（model_unavailable / 11158）后的冷却时长（毫秒，默认 1 小时）：
+   *  期间直接走 upstreamFallbacks 的下一项，不再每次先撞一遍已知不可用的上游名 */
+  upstreamModelCooldownMs?: number;
 }
 
 /** 按渠道自动签到规则（proxy.checkinAutoRules 的值；号池页「自动签到」弹窗读写） */

@@ -1,3 +1,34 @@
+# v1.91.0 更新说明
+
+**弱网宽容开关；上游模型不可用后 1 小时冷却，不再每次先撞一遍 global。**
+
+## 1. 弱网宽容模式（新开关）
+
+设置 → 反代网关 → 「弱网宽容模式」，默认关。网络环境差时打开：
+
+- **超时放大 4 倍**：首字节预算、首字节封顶、流空闲、JSON 请求超时全部 ×4
+  （如首字节 30s → 120s，流空闲 300s → 1200s）
+- **断线延迟重试**：网络错误 / 首字节超时 / 流空闲时，同账号按 1s→2s→4s 退避重试，至少 3 次才放弃
+- 已经输出一半内容后断流仍按原样报错（重发会把半截旧答 + 完整新答拼在一起，不做续写）
+
+## 2. 上游模型名不可用冷却（1 小时）
+
+之前：`global:deepseek-v4.1-flash` 报 `model_unavailable`（11158）→ 换 `cn:deepseek-v4.1-flash` 成功；
+但下一次请求又会先撞一遍 global，再回退 cn。
+
+现在：报 `model_unavailable` 的上游模型名会被**冷却 1 小时**（`proxy.upstreamModelCooldownMs`），
+期间直接走 `upstreamFallbacks` 的下一项，不再请求它；到期后自动恢复先试主链；成功一次即清除冷却。
+
+## 3. 顺带修的错误分类
+
+中转站的 `model_unavailable`（HTTP 400）以前被通用分类判成 fatal → 整条链终止（连 trae/workbuddy
+都兜不住）。现在按「模型配置类」可切换错误处理：不罚号、不记错，继续换渠道。
+
+## 验证
+
+- 新增 `proxy-weaknet`（8 项）：超时放大 4 倍、弱网关 2 次失败、弱网开 3 次重试救回
+- `proxy-upstream-fallback` 扩到 20 项：冷却 1 小时、第二次直接走 cn、过期恢复、model_unavailable 可切换
+- 回归：alias-priority 53 / pool-providers 34 / failover / cost-route / empty-pool / command-table / 闭包 全绿
 # v1.90.0 更新说明
 
 **跟进官方 12 月的一轮大改：版本升到国内 5.13.1 / 国际 5.12.5，OpenAI SDK 升到 7.39.0，

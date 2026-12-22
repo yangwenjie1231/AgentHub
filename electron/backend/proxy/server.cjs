@@ -314,6 +314,16 @@ function retrySameAccountIntervalMs(settings) {
   return Math.min(RETRY_SAME_MAX_INTERVAL_MS, Math.max(RETRY_SAME_MIN_INTERVAL_MS, Math.round(n)));
 }
 
+/** 弱网宽容模式（settings.weakNetworkMode）：网络环境差时打开。
+ *  - 四段超时在 adapters.cjs 的 timeoutMs() 里统一放大 4 倍；
+ *  - 这里负责重试：同账号至少 3 次，退避 1s→2s→4s（以 retrySameAccountIntervalMs 为基数翻倍）；
+ *  - 首字节超时/流中空闲（slow）在弱网模式下也按同账号重试处理（平时只换号）。
+ *  开关关闭时，下面所有分支与旧行为逐字一致。 */
+const WEAK_NET_RETRY_MAX = 3;
+function weakNetRetryDelayMs(settings, attempt) {
+  return Math.min(RETRY_SAME_MAX_INTERVAL_MS, Math.round(retrySameAccountIntervalMs(settings) * Math.pow(2, attempt)));
+}
+
 /** 每模型上游尝试预算：failover 关 → 固定 6；否则 max(6, 上限 + 1)。
  *  +1 沿用旧配比（5 渠道 + 1 = 6）：预算恰等于候选数时，末个渠道会被预算收尾排除在轨迹外，
  *  报错条数将比设置值少 1——用户会再次怀疑「设置没生效」 */
@@ -1603,14 +1613,21 @@ async function handleChat(req, res, settings, surface, convNotes) {
             // 用尽才走换号。首字节超时（firstByteTimeout）虽是"慢"不是"账号故障"，
             // 但原地重发同一份 body 结果不会变（上游这一刻就是慢），故不重发、只换号（同口径）。
             // 429 与 401 有专属动作（429 短退避重试 / 401 刷新凭证重试），不走本档（见下方各自分支）。
-            if (cls.kind === "server" && !e.firstByteTimeout) {
-              const maxSame = retrySameAccountCount(settings);
+            // 弱网宽容模式（weakNetworkMode）打开时：网络类/超时类都同账号重试，至少 3 次、退避翻倍。
+            const weakNet = settings.weakNetworkMode === true;
+            const weakRetryable = weakNet && (cls.kind === "server" || cls.kind === "slow");
+            if ((cls.kind === "server" && !e.firstByteTimeout) || weakRetryable) {
+              const maxSame = weakNet
+                ? Math.max(retrySameAccountCount(settings), WEAK_NET_RETRY_MAX)
+                : retrySameAccountCount(settings);
               const usedSame = transientRetried.get(acc.id) || 0;
               if (usedSame < maxSame) {
                 transientRetried.set(acc.id, usedSame + 1);
                 tried.delete(acc.id); // 允许重新选中本号
                 attempt--; // 不消耗换号次数
-                const delayMs = retrySameAccountIntervalMs(settings);
+                const delayMs = weakNet
+                  ? weakNetRetryDelayMs(settings, usedSame)
+                  : retrySameAccountIntervalMs(settings);
                 oplog.log("warn", "代理重试",
                   `上游瞬时错误（${String((e && e.message) || "").slice(0, 80)}），${delayMs}ms 后同账号重发（第 ${usedSame + 1}/${maxSame} 次）`,
                   { channel: chan, target: acc.name });

@@ -784,7 +784,7 @@ jobs:
 # 逐个脚本跑，每个脚本给一个**全新**的沙箱目录
 for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failover \
          proxy-modelscope proxy-credits-expiry proxy-cost-route proxy-empty-pool-route \
-         proxy-alias-priority proxy-pool-providers \
+         proxy-alias-priority proxy-pool-providers proxy-upstream-fallback proxy-weaknet \
          proxy-stats-rename proxy-channels proxy-agents-switch proxy-command-table \
          proxy-desensitize proxy-credit-floor \
          proxy-client-version proxy-rules-identity-sync \

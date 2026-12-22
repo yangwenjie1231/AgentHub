@@ -80,6 +80,8 @@ function defaultConfig(): AppConfig {
       channelPriority: [],
       modelChannelPriority: {},
       aliasNativeFallback: true,
+      weakNetworkMode: false,
+      upstreamModelCooldownMs: 3600000,
       modelCustom: {},
       autoFallbackEnabled: true,
       fallbackModel: "glm-5.2",

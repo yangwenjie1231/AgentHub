@@ -263,6 +263,13 @@ function openDataDir() {
         </div>
         <div class="set-row">
           <div class="set-info">
+            <div class="set-name">弱网宽容模式</div>
+            <div class="set-desc">网络环境差时打开：首字节 / 流空闲 / JSON 超时统一放大 4 倍；网络错误或超时同账号按 1s→2s→4s 延迟重试（至少 3 次）。已经输出一半内容后断流仍按原样报错（无法续写）。</div>
+          </div>
+          <button class="switch" :class="{ on: app.config.proxy.weakNetworkMode === true }" @click="app.config.proxy.weakNetworkMode = app.config.proxy.weakNetworkMode !== true"></button>
+        </div>
+        <div class="set-row">
+          <div class="set-info">
             <div class="set-name">跨渠道故障转移</div>
             <div class="set-desc">渠道报 503/429 或号池耗尽时，请求内自动跳到其他渠道（按余额充足度排序），客户端无感；关闭后只在单渠道内换号</div>
           </div>

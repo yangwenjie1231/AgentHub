@@ -74,6 +74,8 @@ const defaultConfig: AppConfig = {
     channelPriority: [],
     modelChannelPriority: {},
     aliasNativeFallback: true,
+    weakNetworkMode: false,
+    upstreamModelCooldownMs: 3600000,
     modelCustom: {},
     autoFallbackEnabled: true,
     checkinAutoRules: {},

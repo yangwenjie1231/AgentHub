@@ -67,7 +67,7 @@ npm run dev               # 起 vite + electron 开发
 # 网关自测：每个脚本必须独立沙箱目录（共用的会串味假失败）
 for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failover \
          proxy-modelscope proxy-credits-expiry proxy-cost-route proxy-empty-pool-route \
-         proxy-alias-priority proxy-pool-providers proxy-stats-rename proxy-channels proxy-agents-switch proxy-command-table \
+         proxy-alias-priority proxy-pool-providers proxy-upstream-fallback proxy-weaknet proxy-stats-rename proxy-channels proxy-agents-switch proxy-command-table \
          proxy-desensitize proxy-credit-floor; do
   d=$(mktemp -d); s=$(mktemp -d)
   AGENTHUB_DATA_DIR="$d" AGENT_SKILLS_HOME="$s" node "tools/$t-selftest.cjs" || echo "FAILED: $t"
