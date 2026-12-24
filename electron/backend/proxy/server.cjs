@@ -1383,6 +1383,7 @@ async function handleChat(req, res, settings, surface, convNotes) {
         const tried = new Set();
         const triedAccountNames = []; // 本渠道实际选中的账号名（最终错误文案用；去重保序）
         const rateRetried = new Set(); // 无明示时间的 429 同号退避重试标记（每号限一次）
+        const rateLimitRetried = new Map(); // proxy.providerRateLimitRetryCount 的同号限流重试计数（accId → 次数）
         const busyRetried = new Map(); // 「在途并发已满」（3008/3009）同号递进重试计数：accId → 已试次数
         const transientRetried = new Map(); // 瞬时错误（5xx/网络/超时）同账号原地重发计数：accId → 已重发次数
         // 每账号并发租约：expire_first 排序与并发无关，同窗口并发会话否则全打同一账号（租约语义）
@@ -1660,7 +1661,33 @@ async function handleChat(req, res, settings, surface, convNotes) {
               await new Promise((r) => setTimeout(r, busyDelay));
               continue;
             }
-            if (cls.kind === "rate" && !cls.resetMs && !rateRetried.has(acc.id)) {
+            // 自建提供商限流自动重试（proxy.providerRateLimitRetryCount，默认 0 = 关）：
+            // 中转站（如 fandai2）背后的号池是它自己轮换的——撞上限流（429 / 6004 模型级）时
+            // 隔一小会儿原样重发，常常已经落到另一个上游号上。按 rateRetryDelayMs 为基数
+            // 1s→2s→4s 退避，最多重试 N 次；重试用尽仍限流才走 applyCool 落冷却。
+            // 只对自建提供商生效：内置渠道的 6004 是账号×模型的硬限流（给的是墙钟重置时间），
+            // 原地重试只会白等，还把上游尝试预算浪费在这个渠道上。
+            const providerRateLimitRetryMax = store.getProvider(chan)
+              ? Math.max(0, Math.min(10, Math.floor(Number(settings.providerRateLimitRetryCount) || 0)))
+              : 0;
+            if (providerRateLimitRetryMax > 0 && (cls.kind === "rate" || cls.kind === "model_rate") && !cls.busyCode) {
+              const limitUsed = rateLimitRetried.get(acc.id) || 0;
+              if (limitUsed < providerRateLimitRetryMax) {
+                rateLimitRetried.set(acc.id, limitUsed + 1);
+                tried.delete(acc.id); // 允许重新选中本号：只是限流，不罚号
+                attempt--;
+                const limitBase = Number(settings.rateRetryDelayMs) > 0
+                  ? Math.min(Number(settings.rateRetryDelayMs), 15000)
+                  : 1000;
+                const limitDelay = Math.round(limitBase * Math.pow(2, limitUsed) * (0.85 + Math.random() * 0.3));
+                oplog.log("warn", "代理重试",
+                  `上游限流（${String((e && e.message) || "").slice(0, 80)}），${limitDelay}ms 后同账号重发（第 ${limitUsed + 1}/${providerRateLimitRetryMax} 次）`,
+                  { channel: chan, target: acc.name });
+                await new Promise((r) => setTimeout(r, limitDelay));
+                continue;
+              }
+            }
+            if (providerRateLimitRetryMax === 0 && cls.kind === "rate" && !cls.resetMs && !rateRetried.has(acc.id)) {
               rateRetried.add(acc.id);
               tried.delete(acc.id); // 允许重新选中本号（多号池防惊群可能让位别的号，同样不罚号）
               attempt--;

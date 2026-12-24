@@ -375,6 +375,9 @@ export interface ProxyConfig {
   /** 上游模型名不可用（model_unavailable / 11158）后的冷却时长（毫秒，默认 1 小时）：
    *  期间直接走 upstreamFallbacks 的下一项，不再每次先撞一遍已知不可用的上游名 */
   upstreamModelCooldownMs?: number;
+  /** 自建提供商限流同账号自动重试次数（0~10，默认 0 = 关）：中转站号池会自己轮换，
+   *  429 / 6004 限流后按 rateRetryDelayMs 为基数退避重试 N 次，仍限流才落冷却 */
+  providerRateLimitRetryCount?: number;
 }
 
 /** 按渠道自动签到规则（proxy.checkinAutoRules 的值；号池页「自动签到」弹窗读写） */

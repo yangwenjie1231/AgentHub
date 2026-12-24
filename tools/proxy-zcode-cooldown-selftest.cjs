@@ -137,7 +137,7 @@ const SRC = path.join(__dirname, "..", "electron", "backend", "proxy");
     ok("存在 BUSY_WAITS_MS 递进等待表", /const BUSY_WAITS_MS = \[250, 500, 900, 1600, 2800, 4000\]/.test(sv));
     ok("存在 busyRetried 计数表", /const busyRetried = new Map\(\)/.test(sv));
     ok("busyCode 走独立重试分支且不 applyCool", /cls\.busyCode[\s\S]{0,400}continue;/.test(sv));
-    ok("busy 分支在普通 429 冷却之前", sv.indexOf("cls.busyCode") < sv.indexOf("applyCool(acc.id, targetModel, cls, e.message)"));
+    ok("busy 分支在普通 429 冷却之前", sv.indexOf("cls.busyCode") < sv.indexOf("applyCool(acc.id, targetModel, cls, e.message"));
 
     const ad2 = fs.readFileSync(path.join(SRC, "adapters.cjs"), "utf8");
     ok("zcodeMapBizError 给 3008/3009 打 busyCode", /\[3008, 3009\]\.includes\(code\)[\s\S]{0,120}busyCode/.test(ad2));

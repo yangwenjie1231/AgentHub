@@ -302,6 +302,10 @@ function defaultConfig() {
       retrySameAccountIntervalMs: 1000, // 同账号原地重发退避间隔（毫秒，200~10000）
       rateRetryDelayMs: 1000,      // 无明示重置时间的 429 同号退避基数（毫秒，实际延迟带 ±15% 抖动；
                                    // 1000~15000。上游窗口更长时调大比「冷却换号」划算）
+      providerRateLimitRetryCount: 0, // 自建提供商限流同账号自动重试次数（0~10，默认 0 = 关，与旧行为一致）。
+                                   // 中转站背后的号池是它自己轮换的：429 / 6004 模型级限流后按
+                                   // rateRetryDelayMs 为基数 1s→2s→4s 退避重试 N 次，仍限流才落冷却。
+                                   // 只对自建提供商生效（内置渠道 6004 有墙钟重置时间，重试无意义）
       weakNetworkMode: false,      // 弱网宽容模式：网络环境差时打开——四段超时统一放大 4 倍；
                                    // 网络错误/超时同账号按 1s→2s→4s 延迟重试（至少 3 次）。默认关。
       upstreamModelCooldownMs: 3600000, // 上游模型名不可用（model_unavailable / 11158）后的冷却时长：

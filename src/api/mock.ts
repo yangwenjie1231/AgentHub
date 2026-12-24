@@ -82,6 +82,7 @@ function defaultConfig(): AppConfig {
       aliasNativeFallback: true,
       weakNetworkMode: false,
       upstreamModelCooldownMs: 3600000,
+      providerRateLimitRetryCount: 0,
       modelCustom: {},
       autoFallbackEnabled: true,
       fallbackModel: "glm-5.2",

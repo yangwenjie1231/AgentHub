@@ -71,6 +71,8 @@ jobs:
           run_sbx tools/proxy-upstream-fallback-selftest.cjs
           # 弱网宽容模式（超时放大 4 倍 + 同账号延迟重试）
           run_sbx tools/proxy-weaknet-selftest.cjs
+          # 自建提供商限流自动重试（429/6004 同账号退避重试 N 次）
+          run_sbx tools/proxy-rate-retry-selftest.cjs
           run_sbx tools/proxy-stats-rename-selftest.cjs
           # 新渠道（Accio 双区 / CodeArts / Loomy）纯函数自测：签名向量、协议翻译、SSE 首帧预读与流内错误
           run_sbx tools/proxy-channels-selftest.cjs
