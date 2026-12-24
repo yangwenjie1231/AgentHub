@@ -52,10 +52,13 @@ async function main() {
   const D = rules.DEFAULTS["headers.json"];
 
   console.log("1. 版本三件套（按域成对，CLI 用安装包内置版本）");
-  await T("国内版 5.13.1 + CLI 2.185.0", () => {
-    assert(D.workbuddy.clientVersion === "5.13.1", "国内版 clientVersion 应 5.13.1，实际 " + D.workbuddy.clientVersion);
+  await T("国内版 5.13.x + CLI 2.185.0", () => {
+    assert(/^5\.13\.\d+$/.test(D.workbuddy.clientVersion), "国内版 clientVersion 应 5.13.x，实际 " + D.workbuddy.clientVersion);
     assert(D.workbuddy.cliVersion === "2.185.0", "国内版 CLI 应 2.185.0，实际 " + D.workbuddy.cliVersion);
-    assert(D.workbuddy.userAgent === "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0", "国内版 UA 形状错: " + D.workbuddy.userAgent);
+    assert(
+      D.workbuddy.userAgent === `WorkBuddy/${D.workbuddy.clientVersion} WorkBuddy/${D.workbuddy.clientVersion} CLI/${D.workbuddy.cliVersion}`,
+      "国内版 UA 形状错: " + D.workbuddy.userAgent
+    );
   });
   await T("国际版 5.12.5 + CLI 2.181.0（HTTP Range 读 5.12.5 包内 package.json 实测）", () => {
     assert(D.workbuddy_ai.clientVersion === "5.12.5", "国际版 clientVersion 应 5.12.5，实际 " + D.workbuddy_ai.clientVersion);

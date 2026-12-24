@@ -614,6 +614,25 @@ Relative paths resolve from the workspace root; absolute paths identify files or
 `tools/proxy-official-align-selftest.cjs`（18 项：CLI 段用安装包内置版本 / clientProduct 与
 clientPlatform 取值 / 请求体新字段 cache_retention 与 extra_vars / 11140 双判 / 大请求轮换）。
 
+### 国际版每日签到：开关随官方版本翻转过，别凭端点存活推断
+
+这条反复改过三次，记下**判断依据**而不是结论，免得以后再来一轮：
+
+| 时间 | 结论 | 依据 |
+| --- | --- | --- |
+| 2026-09-17 | 国际版改道 trial（不签到） | 上游 issue #277「国际版没有签到体系」 |
+| 2026-10-23 | 三件事都跑 | 端点存活（回 401 而非 404）——**这个推理是错的**，路由存在不代表官方客户端会调 |
+| 2026-11-30 | 国际版不签到 | 5.12.4 的 `productFeatures.DisableCheckin = true` |
+| 2026-12-16 | **国际版开放签到**（个人号） | 5.12.5 把 `DisableCheckin` 改成 `false`，社区真实国际版免费号实测 `daily-checkin` 到账 25 积分 |
+
+现行口径（依据 yreidev/workbuddy2api-panel commit `c522623c`）：
+两域个人号共用「先查 `checkin-activity-status` → 按 `active`/`today_checked_in` 决定签不签」流程；
+**企业号不签到**；国际版 `UserGrowth` 仍为 `false`，成长任务/连登兑换仍跳过。
+配套细节：幂等码 `code=1001` 无条件认已签，`10001/14001` 只认句首明确已签文案
+（兼容「今天已签到，请明天再来」，防把「已签到失败」误判成功）；
+积分回落 `credit || daily_credit + bonus_credit`；签到奖励包 `TCACA_code_053_E7ena9i4Ov`
+已加入免费包与一次性包集合（否则逐包明细看不到签到到账）。
+
 ### 版本三件套：别把版本号写进测试，也别靠人肉记
 
 官方更新接口（无需鉴权，`clientVersion.cjs` 已在用）：
@@ -623,15 +642,17 @@ curl 'https://www.workbuddy.ai/v2/update?platform=workbuddy-win32-x64-user&versi
 curl 'https://copilot.tencent.com/v2/update?platform=workbuddy-win32-x64-user&version=5.0.0'   # 国内版
 ```
 
-2026-11-29 实测：国际版 `5.11.7.44923190`、国内版 `5.11.3.43806934`；两区桌面端内置 CLI
-都是 **`2.176.0`**。
+2026-12-24 实测：国际版 `5.12.5.46571376`、国内版 `5.13.2.46730741`；内置 CLI
+两域分别为 **`2.181.0` / `2.185.0`**（均由 HTTP Range 直读安装包内 `cli/package.json` 确认）。
+2026-11-29 时还是国际 `5.11.7` / 国内 `5.11.3` + CLI `2.176.0`。
 
 #### ⚠ 铁律：UA 的 CLI 段必须用「安装包内置」版本，不能用 npm 最新版
 
 npm 上 `@tencent-ai/codebuddy-code` 几乎每天发版（11-25 已到 2.187.0），**与桌面端不同步**。
 只把 UA 里的 `CLI/<版本>` 换成 npm 新版本，会凑出**官方不可能产生的组合**
 （例如 5.9.4 桌面端带 2.182.0 CLI）。本仓库曾犯此错——发 `5.9.4 + CLI 2.182.0`，
-等于自报一个不存在的客户端。2026-11-29 已改为 `5.11.7/5.11.3 + CLI 2.176.0`。
+等于自报一个不存在的客户端。2026-11-29 已改为安装包内置的 `2.176.0`，
+2026-12-24 进一步按域对齐为国际 `5.12.5 + CLI 2.181.0`、国内 `5.13.2 + CLI 2.185.0`。
 
 升级时：桌面端版本取更新接口，CLI 版本取**安装包** `cli/product.json`，两者必须成对。
 

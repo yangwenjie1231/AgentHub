@@ -1009,6 +1009,10 @@ const WB_FREE_PACKAGE_CODES = [
   "TCACA_code_037_WxOD3MpI2o", // bonusIntl
   "TCACA_code_029_6wCGEWquYy", // bonus29
   "TCACA_code_030_BjSt89qTvr", // bonus30
+  // 国际版每日签到奖励包（2026-12-16 真实国际版个人免费号签到到账 25 积分实测；
+  // 该包未写入客户端静态枚举，上游按 grantSource:"daily_checkin" 下发）。
+  // 不查这个包 → 签到得的积分在「逐包明细」里看不见，汇总与明细对不上。
+  "TCACA_code_053_E7ena9i4Ov", // checkinBonusIntl
 ];
 /** 每日免费包：到期取 CycleEndTime */
 const WB_DAILY_FREE_CODE = "TCACA_code_001_PqouKr6QWV";
@@ -1020,6 +1024,7 @@ const WB_ONE_OFF_CODES = new Set([
   "TCACA_code_029_6wCGEWquYy", // bonus29
   "TCACA_code_030_BjSt89qTvr", // bonus30
   "TCACA_code_036_lupO5WgNdG", // extraIntl
+  "TCACA_code_053_E7ena9i4Ov", // checkinBonusIntl
 ]);
 /** 国际版另算一次性的包（官方按 isOversea 加进上面那组） */
 const WB_GLOBAL_ONE_OFF_CODES = new Set([
@@ -1847,7 +1852,7 @@ function makeWorkBuddy(channelId) {
         if (ev.harnessMetadata == null) {
           const msgs = Array.isArray(out.messages) ? out.messages : [];
           const stepIndex = Math.max(0, msgs.length - 2); // 首轮 system+user=2 → 0
-          const meta = { schemaVersion: 1, harnessVersion: String(c.cliVersion || "2.176.0"), stepIndex, agent: { depth: 0 } };
+          const meta = { schemaVersion: 1, harnessVersion: String(c.cliVersion || "2.181.0"), stepIndex, agent: { depth: 0 } };
           ev.harnessMetadata = JSON.stringify(meta);
         }
         if (ev.initiator == null) {
@@ -2444,6 +2449,23 @@ function makeWorkBuddy(channelId) {
      * 实测：code===0 为成功；code!=0 为业务失败（如已签到/未开放）
      * 头用 authServiceHeaders（官方 AuthService 那套）+ X-Device-Token，**不带** Accept-Language。
      */
+    /** 是否已签到（幂等拒绝），依据 yreidev #30 的 IsAlreadyCheckin：
+     *  code=1001（5.12.5 官方 AlreadyClaimed）无条件认；
+     *  其它码仅认句首明确已签文案 + 标点/语气词边界，兼容 "今天已签到，请明天再来"，
+     *  避免把 "未签到，已签到人数为 0" / "已签到失败" 这类真失败误判成成功。 */
+    wbIsAlreadyCheckin(code, msg) {
+      if (Number(code) === 1001) return true;
+      const s = String(msg || "").trim().toLowerCase();
+      for (const prefix of ["今天已签到", "今日已签到", "已签到", "already checked in today", "already checked in"]) {
+        if (!s.startsWith(prefix)) continue;
+        const rest = s.slice(prefix.length).trim();
+        if (!rest) return true;
+        const ch = Array.from(rest)[0];
+        if (",.;:!~()，。；：！、～（）了啦".includes(ch)) return true;
+      }
+      return false;
+    },
+
     async checkinStatus(account, secrets) {
       const r = await this.authServiceCall(account, secrets, [
         "/billing/meter/checkin-activity-status",
@@ -2493,19 +2515,33 @@ function makeWorkBuddy(channelId) {
       const msg = String((r.data && (r.data.message || r.data.msg)) || r.message || "");
       const d = (r.data && (r.data.data || r.data)) || null;
       if (r.ok && (code === 0 || code === 200)) {
+        // 5.12.5 国际版签到实测：credit 之外也返回 daily_credit / bonus_credit / cumulative_days。
+        // 官方 checkin() 读 credit；credit 为 0 时回落到 daily_credit + bonus_credit（社区 #30）。
+        let credit = Number((d && (d.credit ?? d.today_credit ?? d.todayCredit)) ?? 0) || 0;
+        if (!credit && d) {
+          const dc = Number(d.daily_credit ?? d.dailyCredit ?? 0) || 0;
+          const bc = Number(d.bonus_credit ?? d.bonusCredit ?? 0) || 0;
+          credit = dc + bc;
+        }
         return {
           ok: true,
           success: d && d.success != null ? !!d.success : true,
           message: (d && d.message) || "签到成功",
-          credit: Number((d && (d.credit ?? d.today_credit ?? d.todayCredit)) ?? 0) || 0,
+          credit,
+          dailyCredit: Number((d && (d.daily_credit ?? d.dailyCredit)) ?? 0) || 0,
+          bonusCredit: Number((d && (d.bonus_credit ?? d.bonusCredit)) ?? 0) || 0,
+          cumulativeDays: Number((d && (d.cumulative_days ?? d.cumulativeDays)) ?? 0) || 0,
           streakDays: Number((d && (d.streak_days ?? d.streakDays)) ?? 0) || 0,
           reward: (d && d.reward) || null,
         };
       }
-      // 幂等判定：幂等码在 **code 字段**（上游报 {"code":14001,"msg":"already checked in"}），
-      // 不能只在 msg 里找数字——旧实现漏判 → 「已签到」被当成失败。
-      const already = code === 10001 || code === 14001 || /\b(10001|14001)\b/.test(msg) ||
-        /已签到|今日已签到|already|has been checked/i.test(msg);
+      // 幂等判定（2026-12-16 按真实国际版线上响应收紧，社区 #30）：
+      //   · 1001 = 官方 mapCheckinStatus 的 AlreadyClaimed（5.12.5 起）→ 无条件已签；
+      //   · 10001 / 14001 等旧码：只在**句首明确已签文案**时才认，兼容上游追加的
+      //     "今天已签到，请明天再来"（HTTP 400 code=10001 实测）；
+      //   · 绝不能用宽松的 /已签到|already/ 子串匹配 —— 会把 "未签到，已签到人数为 0"、
+      //     "已签到失败" 这类**真失败**误判成幂等成功，导致账号当天漏签还以为签到了。
+      const already = wbIsAlreadyCheckin(code, msg);
       return { ok: already, already, message: msg || `签到失败 HTTP ${r.status}` };
     },
 

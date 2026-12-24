@@ -269,13 +269,14 @@ const DEFAULTS = {
       // chat 出站 Origin/Referer 基域（originRefererFor 实证 CN=codebuddy.cn）
       origin: "https://www.codebuddy.cn",
       // 官方桌面端指纹（逆向实证）：三段式 UA 与 IDE 归属头组，少一项都可能被风控判为网关
-      // 版本对齐**官方更新接口实测**（2026-12-16：copilot.tencent.com/v2/update?
-      // platform=workbuddy-win32-x64-user → 5.13.1.46203104），内置 CLI **2.185.0**。
+      // 版本对齐**官方更新接口实测**（2026-12-24：copilot.tencent.com/v2/update?
+      // platform=workbuddy-win32-x64-user → 5.13.2.46730741），内置 CLI **2.185.0**
+      // （2026-12-24 用 HTTP Range 直读 5.13.2 macOS 包内 cli/package.json 确认未变）。
       // ⚠ CLI 段必须用安装包内置版本，不要用 npm 最新版（理由见 workbuddy_ai 段注释）。
-      clientVersion: "5.13.1",
+      clientVersion: "5.13.2",
       cliVersion: "2.185.0",
-      userAgent: "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0",
-      billingUA: "WorkBuddy/5.13.1",
+      userAgent: "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0",
+      billingUA: "WorkBuddy/5.13.2",
       ideName: "WorkBuddy",
       // 官方实发值（AutoBuddy CN 桌面端头组实证）
       productCode: "SaaS",
@@ -292,7 +293,7 @@ const DEFAULTS = {
       modelsUrl: "https://copilot.tencent.com/console/enterprises/personal/models",
       // v3 客户端权威目录（主路，含倍率/能力/上下文元数据）：必须用三段式 CLI UA，否则 400 code 12403
       modelsV3Url: "https://copilot.tencent.com/v3/config",
-      catalogUA: "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0",
+      catalogUA: "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0",
       // 登录/账号类插件端点的上游域（与计费域不同，必须单独给）
       pluginBase: "https://copilot.tencent.com",
       // 刷新渠道标识（两处口径不一致："plugin" 与 "workbuddy"，实测后固化）

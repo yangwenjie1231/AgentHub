@@ -306,9 +306,12 @@ async function main() {
       /has applied|applied trial/i.test(adSrc),
       "trial 幂等文案覆盖英文 has applied trial"
     );
+    // 2026-12-16 按真实国际版线上响应收紧：code=1001 无条件已签；
+    // 10001/14001 只认句首明确已签文案（兼容「今天已签到，请明天再来」），
+    // 不再用宽松子串把真失败误判成幂等成功。
     assert(
-      /code === 10001 \|\| code === 14001 \|\|/.test(adSrc),
-      "checkin 幂等判定看 code === 10001/14001"
+      /wbIsAlreadyCheckin/.test(adSrc) && /Number\(code\) === 1001/.test(adSrc),
+      "checkin 幂等判定走 wbIsAlreadyCheckin（含 code=1001）"
     );
     assert(
       /code === 14001 \|\| code === 10001 \|\|/.test(adSrc.split("checkin-activity-status").join("")) ||

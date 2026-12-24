@@ -189,20 +189,35 @@ async function main() {
     // 并验证免费包代码表完整（官方 11 个）
     const freeBlock = src.slice(src.indexOf("WB_FREE_PACKAGE_CODES"), src.indexOf("]", src.indexOf("WB_FREE_PACKAGE_CODES")));
     const count = (freeBlock.match(/TCACA_code_/g) || []).length;
-    assert(count === 11, `免费包代码应为 11 个（官方表），实际 ${count}`);
+    assert(count === 12, `免费包代码应为 12 个（含 2026-12-16 新增的 053 签到奖励包），实际 ${count}`);
     const paidBlock = src.slice(src.indexOf("WB_PAID_PACKAGE_CODES"), src.indexOf("]", src.indexOf("WB_PAID_PACKAGE_CODES")));
     const paidCount = (paidBlock.match(/TCACA_code_/g) || []).length;
     assert(paidCount === 10, `付费包代码应为 10 个（官方表），实际 ${paidCount}`);
   });
 
-  console.log("5. 国际版不签到（官方 DisableCheckin=true）");
-  await T("checkinBatch 对 workbuddy_ai 跳过签到，且给出如实原因", async () => {
+  console.log("5. 国际版签到（5.12.5 起 DisableCheckin=false，已开放）");
+  await T("checkinBatch 对 workbuddy_ai 不再硬跳过签到（两域个人号共用先查后签）", async () => {
     const src = fs.readFileSync(path.join(__dirname, "..", "electron", "backend", "proxy", "index.cjs"), "utf8");
-    assert(/DisableCheckin/.test(src), "应引用官方 DisableCheckin 开关");
-    assert(/国际版无签到活动/.test(src), "国际版应给如实跳过原因");
-    // 跳过时不得调用 ad.checkin
-    const seg = src.slice(src.indexOf("国际版无签到活动"), src.indexOf("国际版无签到活动") + 1200);
-    assert(/skipReason/.test(seg), "应走 skipReason 分支");
+    assert(/DisableCheckin/.test(src), "应说明官方 DisableCheckin 开关变化");
+    assert(!/国际版无签到活动/.test(src), "不得再硬跳过国际版签到");
+    assert(/acc\.channel === "workbuddy" \|\| acc\.channel === "workbuddy_ai"/.test(src),
+      "两域个人号都应走先查后签");
+    assert(/acc\.enterpriseId \? "企业账号不参与签到"/.test(src), "企业号仍应跳过签到");
+  });
+  await T("幂等判定：code=1001 无条件已签；句首边界兼容「今天已签到，请明天再来」", () => {
+    const ad = adapters.get("workbuddy");
+    assert(ad.wbIsAlreadyCheckin(1001, "") === true, "1001 应认已签");
+    assert(ad.wbIsAlreadyCheckin(10001, "今天已签到，请明天再来") === true, "应兼容带后缀文案");
+    assert(ad.wbIsAlreadyCheckin(14001, "already checked in") === true, "英文句首应认");
+    assert(ad.wbIsAlreadyCheckin(10001, "未签到，已签到人数为 0") === false, "不得把句中片段误判成已签");
+    assert(ad.wbIsAlreadyCheckin(10001, "已签到失败") === false, "不得把真失败误判成已签");
+  });
+  await T("新签到奖励包 053 进入免费包与一次性包集合", () => {
+    const src = fs.readFileSync(path.join(__dirname, "..", "electron", "backend", "proxy", "adapters.cjs"), "utf8");
+    assert(src.includes("TCACA_code_053_E7ena9i4Ov"), "应含 053 包代码");
+    const freeBlock = src.slice(src.indexOf("WB_FREE_PACKAGE_CODES"), src.indexOf("]", src.indexOf("WB_FREE_PACKAGE_CODES")));
+    const count = (freeBlock.match(/TCACA_code_/g) || []).length;
+    assert(count === 12, `免费包代码应为 12 个（含 053），实际 ${count}`);
   });
 
   // 关掉假上游：先强拆 keep-alive 连接再 close，否则 srv.close 会一直等这些连接
