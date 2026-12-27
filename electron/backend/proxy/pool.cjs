@@ -525,6 +525,12 @@ function releaseCool(id) {
   ensureModelCoolHydrated();
   const acc = store.getAccount(id);
   if (!acc) return { ok: false, message: "账号不存在" };
+  // 手动解除 = 用户明确要求给这个号一次干净的重来：把内存里的「连续失败」熔断计数一并清零。
+  // 不清的话下一次同类错立刻按更高档再冷（serverFails 3→30min、4→60min…，实测踩过），
+  // 而且「解冷却」按钮看起来像没生效。
+  serverFails.delete(id);
+  softStreaks.delete(id);
+  sessionDeadFails.delete(id);
   // key 存的是 toLowerCase 后的 `${accId}∥${model}`，前缀匹配同样 lower
   const prefix = `${String(id).toLowerCase()}∥`;
   let releasedModels = 0;

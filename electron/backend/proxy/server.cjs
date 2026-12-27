@@ -642,6 +642,14 @@ function classifyUpstream(e, planLimit, channel, model, settings) {
       busyCode,
     };
   }
+  // 上游 403：账号被上游拒绝（如 Trae 4011 access_rejected [U002]）——这是「这个号此刻不能用」，
+  // 不是网关鉴权失败。按账号级可换号错误处理：冷却这个号 → 同请求内换下一个号/渠道继续；
+  // 全池打光才把话说出来。**必须改状态码**：403 原样回去会被 DSH 的 pi-ai 分类器判成 AUTH
+  // （「API 密钥无效」），把人送去查一个完全正常的网关 Key（魔搭 account_gate 同款教训）。
+  if (e && e.status === 403) {
+    e.accessDenied = true; // 出口处把状态码换成 502（这里不改 e.status，否则二次分类认不出来）
+    return { kind: "access_denied", switchable: true, status: 502 };
+  }
   if (e && e.status === 401) return { kind: "relogin", switchable: true, status: 401 };
   if (e && e.status === 404) return { kind: "not_found", switchable: true, status: 404 }; // 短冷却不累计，防雪崩
   if (e && e.status === 400) return { kind: "fatal", switchable: false, status: 400 };
@@ -879,6 +887,11 @@ function applyCool(accId, model, cls, message, raw) {
     case "rate": {
       const until = cls.resetMs || (cls.retryAfterMs || 0) || (Date.now() + pool.softBackoffMs(accId));
       pool.coolAccountMs(accId, until, message);
+      return;
+    }
+    case "access_denied": {
+      // 上游 403（账号级被拒，如 Trae 4011）：软退避冷却这个号后换下一个号；不是渠道故障，不记渠道失败
+      pool.coolAccountMs(accId, Date.now() + pool.softBackoffMs(accId), message);
       return;
     }
     case "not_found":
@@ -1807,7 +1820,9 @@ async function handleChat(req, res, settings, surface, convNotes) {
     // 全部渠道/账号用尽：如实报错并带渠道轨迹（单请求尝试预算用尽时由 lastErr 消息如实说明）。
     // 轨迹形如 `qoder(账号A) → qoder_intl(无可用账号)`：渠道名后括号内是该渠道实际用过的账号名，
     // 空括号说明该渠道压根没进号池（降级中/无可用账号）——用户据此区分「停用的账号是否真被用了」
-    const st = (lastErr && lastErr.status) || 503;
+    // access_denied（上游 403）在这里统一改 502 出口：403 会被 DSH 的 pi-ai 分类器判 AUTH
+    // 「API 密钥无效」。e.status 保持原值不改，否则上面二次 classifyUpstream 认不出 403。
+    const st = lastErr && lastErr.accessDenied ? 502 : (lastErr && lastErr.status) || 503;
     // 并发满专用口径（issue #106）：全部候选都在途满时给聚合文案，而不是甩第一个渠道的 429。
     // 判据与文案见 concurrencyBlockedMessage()（纯函数，scripts/test-concurrency-message.cjs 守）
     const concMsg = concurrencyBlockedMessage(triedChannels, upstreamTries);

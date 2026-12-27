@@ -73,6 +73,8 @@ jobs:
           run_sbx tools/proxy-weaknet-selftest.cjs
           # 自建提供商限流自动重试（429/6004 同账号退避重试 N 次）
           run_sbx tools/proxy-rate-retry-selftest.cjs
+          # 上游 403 自动换号（access_denied）+ 手动解冷却清熔断计数
+          run_sbx tools/proxy-access-denied-selftest.cjs
           run_sbx tools/proxy-stats-rename-selftest.cjs
           # 新渠道（Accio 双区 / CodeArts / Loomy）纯函数自测：签名向量、协议翻译、SSE 首帧预读与流内错误
           run_sbx tools/proxy-channels-selftest.cjs

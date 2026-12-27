@@ -1,3 +1,32 @@
+# v1.94.0 更新说明
+
+**上游 403 自动换号（不再被 DSH 说成「API 密钥无效」）；手动解冷却后不再马上又冷。**
+
+## 1. 上游 403 → 账号级可换号错误（access_denied）
+
+之前：Trae 的 403 `{"code":4011,"message":"access_rejected [U002]"}` 落进通用 server 分类 →
+同号重试 4 次、`noteServerError` 连错 3 次才熔断；期间把 403 原样回给客户端 →
+DSH 的 pi-ai 分类器见 401/403 判 AUTH → 显示「API 密钥无效」。
+
+现在：上游 403 一律按 `access_denied`（账号级、可换号）：
+
+- 不原地重试，立即冷却这个号（`softBackoffMs` 60s→2h）→ 同请求换下一个号 / 渠道继续
+- 全池都打光才报，且状态码改 **502**（文案保留渠道轨迹）→ DSH 不会再判 AUTH
+- 不算渠道故障（不参与渠道降级计数）；11140 等渠道私有分类照旧优先
+
+## 2. 手动「解除冷却」清熔断计数
+
+之前：`releaseCool` 只清账号状态和模型级负缓存，不清内存里的 `serverFails` 等连续失败计数 →
+解完下一次同样的错立刻按更高档再冷（3 次 30min → 4 次 60min…）。
+
+现在：`releaseCool` 同时清 `serverFails` / `softStreaks` / `sessionDeadFails`。
+
+## 验证
+
+- 新增 `proxy-access-denied`（18 项）：403 分类与 502 改写、403 换号成功、全池 403 才报、
+  手动解冷却清计数
+- 回归：网关自测全绿 · build · verify:memory · 闭包
+
 # v1.93.0 更新说明
 
 **自建提供商限流后自动重试：默认关，`proxy.providerRateLimitRetryCount` 设 3 即开。**
@@ -1006,8 +1035,6 @@ AgentHub 原先的实现是：客户端给了 `conversation_id` 才透传，**�
 
 - AutoClaw 既是本版的用量数据源，也是反代网关里已有的渠道，两者互不影响。
 - README 的数据源清单已同步为 21 个。
-
-
 
 
 
