@@ -168,7 +168,7 @@ const RATE_BODY = JSON.stringify({
     // ===== 6. 只对自建提供商生效（源码断言） =====
     console.log("6. 作用域");
     const src = fs.readFileSync(path.join(__dirname, "..", "electron", "backend", "proxy", "server.cjs"), "utf8");
-    ok("重试判据带 store.getProvider(chan)（内置渠道不生效）", /providerRateLimitRetryMax\s*=\s*store\.getProvider\(chan\)/.test(src));
+    ok("重试判据带 store.getProvider(chan)（内置渠道不生效）", /const providerInfo = store\.getProvider\(chan\);[\s\S]{0,120}providerRateLimitRetryMax/.test(src));
   } finally {
     await server.stopAsync().catch(() => {});
     fake.close();

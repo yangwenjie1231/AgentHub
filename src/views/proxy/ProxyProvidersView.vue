@@ -54,6 +54,7 @@ const form = ref({
   extraHeadersText: "",
   extraBodyText: "",
   enabled: true,
+  relayMode: false,
 });
 const formErr = ref("");
 const testResult = ref<ProxyProviderTestResult | null>(null);
@@ -166,7 +167,7 @@ function keysFromText(): { key: string }[] {
 
 function openCreate() {
   editingId.value = "";
-  form.value = { id: "", display: "", baseUrl: "", keysText: "", extraHeadersText: "", extraBodyText: "", enabled: true };
+  form.value = { id: "", display: "", baseUrl: "", keysText: "", extraHeadersText: "", extraBodyText: "", enabled: true, relayMode: false };
   modelRows.value = [];
   rowTest.value = {};
   formErr.value = "";
@@ -184,6 +185,7 @@ function openEdit(row: ProxyProvider) {
     extraHeadersText: row.extraHeaders && Object.keys(row.extraHeaders).length ? JSON.stringify(row.extraHeaders, null, 2) : "",
     extraBodyText: row.extraBody && Object.keys(row.extraBody).length ? JSON.stringify(row.extraBody, null, 2) : "",
     enabled: row.enabled,
+    relayMode: row.relayMode === true,
   };
   modelRows.value = (row.models || []).map(toRow);
   rowTest.value = {};
@@ -219,6 +221,7 @@ async function doSave() {
       extraHeaders: headers as Record<string, string>,
       extraBody: body,
       enabled: form.value.enabled,
+      relayMode: form.value.relayMode,
     };
     const keys = keysFromText();
     // 更新路径不回 keyIds（不做 Key 增删），标注成并集形状让下面那条去重提示对两条路径都成立
@@ -834,6 +837,13 @@ watch(
                 <div class="set-desc">停用即从路由视图消失，带该前缀的请求会报「模型不在目录中」</div>
               </div>
               <el-switch v-model="form.enabled" />
+            </div>
+            <div class="f-inline">
+              <div class="f-inline-info">
+                <div class="set-name">中转站模式</div>
+                <div class="set-desc">上游自带大号池的中转站（会自己轮换账号）打开：上游 403 不立刻冷却本机 Key，先按 providerRateLimitRetryCount 同号重试，重试用尽才冷却。内置渠道不受影响</div>
+              </div>
+              <el-switch v-model="form.relayMode" />
             </div>
           </div>
           <!-- 操作条固定在弹窗底部：表单比视口高，按钮跟着滚走的话每次保存都要先滚到底 -->

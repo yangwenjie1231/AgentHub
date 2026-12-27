@@ -348,6 +348,7 @@ function migrateProviders(d) {
     "extra_headers TEXT NOT NULL DEFAULT '{}'",
     "extra_body TEXT NOT NULL DEFAULT '{}'",
     "enabled INTEGER NOT NULL DEFAULT 1",
+    "relay_mode INTEGER NOT NULL DEFAULT 0",
   ];
   for (const c of cols) {
     try { d.exec(`ALTER TABLE agents ADD COLUMN ${c}`); } catch { /* 已存在 */ }
@@ -671,6 +672,7 @@ function providerChannelView(r) {
     domain: r.domain || "",
     kind: r.kind,
     enabled: !!r.enabled,
+    relayMode: !!r.relay_mode,
     baseUrl: r.base_url || "",
     models: parseModelsJson(r.models_json),
     extraHeaders: parseJsonMap(r.extra_headers, r.id, "extra_headers"),
@@ -728,12 +730,13 @@ function saveProvider(p) {
   open();
   const now = Date.now();
   db.prepare(
-    `INSERT INTO agents (id, display, domain, pool_strategy, updated_at, kind, base_url, models_json, extra_headers, extra_body, enabled)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    `INSERT INTO agents (id, display, domain, pool_strategy, updated_at, kind, base_url, models_json, extra_headers, extra_body, enabled, relay_mode)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(id) DO UPDATE SET display=excluded.display, domain=excluded.domain,
        pool_strategy=excluded.pool_strategy, updated_at=excluded.updated_at, kind=excluded.kind,
        base_url=excluded.base_url, models_json=excluded.models_json,
-       extra_headers=excluded.extra_headers, extra_body=excluded.extra_body, enabled=excluded.enabled`
+       extra_headers=excluded.extra_headers, extra_body=excluded.extra_body, enabled=excluded.enabled,
+       relay_mode=excluded.relay_mode`
   ).run(
     String(p.id),
     String(p.display || p.id).slice(0, 64),
@@ -745,7 +748,8 @@ function saveProvider(p) {
     JSON.stringify(Array.isArray(p.models) ? p.models : []),
     JSON.stringify(p.extraHeaders && typeof p.extraHeaders === "object" ? p.extraHeaders : {}),
     JSON.stringify(p.extraBody && typeof p.extraBody === "object" ? p.extraBody : {}),
-    p.enabled === false ? 0 : 1
+    p.enabled === false ? 0 : 1,
+    p.relayMode === true ? 1 : 0
   );
   invalidateChannels();
   return getProvider(p.id);

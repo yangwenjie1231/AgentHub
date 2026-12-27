@@ -212,6 +212,9 @@ function validate(input, existing) {
   const kind = input.kind != null ? String(input.kind) : (existing && existing.kind) || KIND_DEFAULT;
   if (!KINDS.has(kind)) return { ok: false, message: `上游协议形态只支持 ${[...KINDS].join("、")}` };
   const enabled = input.enabled != null ? !!input.enabled : !existing || existing.enabled !== false;
+  // 中转站模式（上游自带大号池）：403 时先同号重试（见 server.cjs 的 providerRelayMode），
+  // 不立刻冷却本机 Key。默认 false（自建端点按普通上游处理）。
+  const relayMode = input.relayMode != null ? !!input.relayMode : !!(existing && existing.relayMode);
   return {
     ok: true,
     row: {
@@ -224,6 +227,7 @@ function validate(input, existing) {
       extraHeaders: headers.headers,
       extraBody: body.body,
       enabled,
+      relayMode,
       // 一律 round_robin：expire_first 按到期时间排序，提供商的 Key 没有到期概念（全 0），
       // 结果恒选第一把，多 Key 轮转形同不存在。号池页把提供商的策略选择置灰并固定为本值
       // （写路径 proxy_pool_strategy 里也做了同样的收紧，防止旧快照写进 expire_first）

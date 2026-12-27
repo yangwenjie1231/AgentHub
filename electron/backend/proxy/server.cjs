@@ -1680,10 +1680,17 @@ async function handleChat(req, res, settings, surface, convNotes) {
             // 1s→2s→4s 退避，最多重试 N 次；重试用尽仍限流才走 applyCool 落冷却。
             // 只对自建提供商生效：内置渠道的 6004 是账号×模型的硬限流（给的是墙钟重置时间），
             // 原地重试只会白等，还把上游尝试预算浪费在这个渠道上。
-            const providerRateLimitRetryMax = store.getProvider(chan)
+            const providerInfo = store.getProvider(chan);
+            const providerRateLimitRetryMax = providerInfo
               ? Math.max(0, Math.min(10, Math.floor(Number(settings.providerRateLimitRetryCount) || 0)))
               : 0;
-            if (providerRateLimitRetryMax > 0 && (cls.kind === "rate" || cls.kind === "model_rate") && !cls.busyCode) {
+            // 中转站模式（provider.relayMode）：中转站背后自带大号池、会自己轮换账号——它回的 403
+            // 不该立刻冷却我们这把 Key（fandai2 只有一把 Key，一冷就全断），而是和 429 一样先
+            // 同号重试 N 次（providerRateLimitRetryCount），重试用尽才走 access_denied 冷却。
+            const providerRelayMode = !!(providerInfo && providerInfo.relayMode);
+            const providerRateLimitRetryable = cls.kind === "rate" || cls.kind === "model_rate"
+              || (providerRelayMode && cls.kind === "access_denied");
+            if (providerRateLimitRetryMax > 0 && providerRateLimitRetryable && !cls.busyCode) {
               const limitUsed = rateLimitRetried.get(acc.id) || 0;
               if (limitUsed < providerRateLimitRetryMax) {
                 rateLimitRetried.set(acc.id, limitUsed + 1);
@@ -1694,7 +1701,7 @@ async function handleChat(req, res, settings, surface, convNotes) {
                   : 1000;
                 const limitDelay = Math.round(limitBase * Math.pow(2, limitUsed) * (0.85 + Math.random() * 0.3));
                 oplog.log("warn", "代理重试",
-                  `上游限流（${String((e && e.message) || "").slice(0, 80)}），${limitDelay}ms 后同账号重发（第 ${limitUsed + 1}/${providerRateLimitRetryMax} 次）`,
+                  `上游${cls.kind === "access_denied" ? " 403 " : "限流"}（${String((e && e.message) || "").slice(0, 80)}），${limitDelay}ms 后同账号重发（第 ${limitUsed + 1}/${providerRateLimitRetryMax} 次）`,
                   { channel: chan, target: acc.name });
                 await new Promise((r) => setTimeout(r, limitDelay));
                 continue;

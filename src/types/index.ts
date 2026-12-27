@@ -607,6 +607,9 @@ export interface ProxyProvider {
   domain?: string;
   kind: ProxyChannelKind;
   enabled: boolean;
+  /** 中转站模式：上游自带大号池（会自己轮换账号）→ 上游 403 先按 providerRateLimitRetryCount 同号重试，
+   *  不立刻冷却本机 Key；重试用尽才冷却/换号 */
+  relayMode?: boolean;
   baseUrl: string;
   models: ProxyProviderModel[];
   extraHeaders: Record<string, string>;
