@@ -421,6 +421,60 @@ function clearRestrictedWave(channel) {
   restrictedWaves.delete(channel);
 }
 
+// ===== 12153 会话吊销：短窗连续多号止损熔断门（上游 session_dead_gate.go） =====
+// 背景：外部 X-Device-Token 过期/离线降级、或同出口触发上游实时设备风控时，可能出现
+// 「发一个号即当场 401 并同步吊销 RT（12153）」的连环掉号。已有换号逻辑在一个号被禁用后
+// 立即换下一个号重发，叠加客户端自动重试波，会在 1 分钟内把整池本来健康的账号逐个送去作废。
+// 策略：同渠道 60s 内出现 2 个**不同**账号的新 12153 → 暂停该渠道派发 2 分钟（激活期内不续期，
+// 到期自然解除）；期间后续请求零上游调用直接 503；任意同渠道成功（含单号测活）提前解除。
+// 注意：这里的「同渠道」≈ 上游的「域 + 出口」——Electron 网关没有按号分出口池，
+// 同渠道共用一个出口，因此以 channel 为 key。
+const SESSION_DEAD_DEF = { windowMs: 60000, min: 2, holdMs: 120000 };
+const sessionDeadWaves = new Map(); // channel → { hits: Map<uid, ts>, holdUntil }
+
+/**
+ * 记一次账号的 12153 会话吊销并判定是否触发渠道级止损熔断。
+ * settings 取 proxy 段：wbSessionDeadWindowMs / wbSessionDeadMin / wbSessionDeadHoldMs。
+ * 返回 { hold, until, count, windowMs, min }：hold=true 表示该渠道现在应暂停派发。
+ */
+function noteSessionDeadBurst(channel, uid, settings) {
+  const s = settings || {};
+  const num = (v, def) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : def);
+  const windowMs = num(s.wbSessionDeadWindowMs, SESSION_DEAD_DEF.windowMs) || SESSION_DEAD_DEF.windowMs;
+  const min = Math.max(1, num(s.wbSessionDeadMin, SESSION_DEAD_DEF.min) || SESSION_DEAD_DEF.min);
+  // holdMs = 0 显式关闭熔断（与 creditFloor 同款「0 = 关闭」约定）
+  const holdMs = s.wbSessionDeadHoldMs != null ? num(s.wbSessionDeadHoldMs, SESSION_DEAD_DEF.holdMs) : SESSION_DEAD_DEF.holdMs;
+  const now = Date.now();
+  let cur = sessionDeadWaves.get(channel);
+  if (!cur) { cur = { hits: new Map(), holdUntil: 0 }; sessionDeadWaves.set(channel, cur); }
+  // 激活期内：不续期、不重复记账（保守自然解除）
+  if (cur.holdUntil > now) {
+    return { hold: true, until: cur.holdUntil, count: cur.hits.size, windowMs, min };
+  }
+  if (cur.holdUntil) { cur.holdUntil = 0; cur.hits.clear(); }
+  for (const [u, t] of cur.hits) if (now - t > windowMs) cur.hits.delete(u);
+  cur.hits.set(String(uid || ""), now);
+  if (holdMs > 0 && cur.hits.size >= min) {
+    cur.holdUntil = now + holdMs;
+    const count = cur.hits.size;
+    cur.hits.clear();
+    return { hold: true, until: cur.holdUntil, count, windowMs, min };
+  }
+  return { hold: false, until: 0, count: cur.hits.size, windowMs, min };
+}
+
+/** 该渠道当前是否处于 12153 止损熔断中：返回 { until } 或 null（到期即失效） */
+function sessionDeadHeld(channel) {
+  const cur = sessionDeadWaves.get(channel);
+  if (!cur || !cur.holdUntil || cur.holdUntil <= Date.now()) return null;
+  return { until: cur.holdUntil };
+}
+
+/** 同渠道任意请求成功 → 提前解除 12153 止损熔断并清空窗口计数 */
+function clearSessionDeadWave(channel) {
+  sessionDeadWaves.delete(channel);
+}
+
 // ===== 大请求轮换（11140 封号画像的防御）=====
 // 依据 ithtelab/workbuddy-manager #387：5 个号同批被 11140 封禁，封禁前最后成功的请求是
 // 58.6 万~60.7 万 token，与 #384 的 61~65 万 token 画像吻合，现场还有 70 万 token 级请求在跑。
@@ -600,6 +654,8 @@ module.exports = {
   setCreditFloor, getCreditFloor, modelRateOf, modelConfirmedPaid, isCreditExhausted,
   // 账号级风控（11140）连坐暂停：记波次 / 查暂停 / 成功后清
   noteAccountRestricted, channelRestricted, clearRestrictedWave, RESTRICTED_WAVE_DEF,
+  // 12153 会话吊销短窗多号止损熔断门
+  noteSessionDeadBurst, sessionDeadHeld, clearSessionDeadWave,
   // 大请求轮换（11140 封号画像防御）：标「刚发过大请求」/ 查跳过期
   holdLargeRequest, isLargeRequestHeld,
 };

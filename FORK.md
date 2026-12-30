@@ -708,11 +708,31 @@ npm 上 `@tencent-ai/codebuddy-code` 几乎每天发版（11-25 已到 2.187.0�
 
 **未跟的**（明确不是 5.13.x 稳定版行为或属于上游自己的可靠性功能）：5.14.1 灰度的
 `X-IDE-Version`/`X-Product-Version` 首方后台头、`X-Client-Platform-Version`、`X-Action-Id`/`X-Session-Id`；
-`X-Channel-Type` 仅 npm CLI 2.192.0（桌面端不发）；上游的 12153 熔断、>2MiB 边缘重置探针、
+`X-Channel-Type` 仅 npm CLI 2.192.0（桌面端不发）；上游的 >2MiB 边缘重置探针、
 `sessions/report|heartbeat|status` 待机保活与 Windows 设备画像。
 
 ⚠ gzip 会让本地假上游测试失效：任何 mock WorkBuddy `chat` 的自测必须在读 body 前按
 `content-encoding: gzip` 解压（`proxy-wb-chat-e2e` / `proxy-wb-blocked` 已改）。
+
+### 12153 会话吊销与短窗止损熔断门（2026-12-31 跟上游 session_dead_gate.go）
+
+12153 与普通 401 不是一回事：它是「会话/刷新令牌已被上游吊销」（ErrSessionDead）。
+旧实现任何 401 都会先尝试 refresh，失败后落 `relogin` 的「连续 3 次才判废」宽容路径——
+对 12153 这是错的：旧 RT 已废，再刷只会白撞，还会被上游当成又一次掉号。
+
+现行（`server.cjs` + `pool.cjs`）：
+
+- `classifyUpstream` 见 `code=12153` 或正文 `12153` / `Offline user session not found` → `session_dead`
+  （在普通 401 之前判）；`applyCool` 立刻 `pool.coolAccount(accId,"relogin",…)`，不等 3 次。
+- `attemptChat` 遇到 12153 **不尝试 refresh**，原样上抛；WB `refreshToken` 拿到 12153 时返回
+  `{ok:false, sessionDead:true, message}`，`attemptChat` 把 12153 信号带进错误。
+- `pool.noteSessionDeadBurst(chan,uid,settings)`：同渠道 60s 内 2 个**不同**账号的新 12153
+  → 该渠道暂停派发 2 分钟（激活期内不续期；同号不重复计数）；`sessionDeadHeld(chan)` 让后续
+  请求在选号前直接 503、零上游调用；任意成功走 `noteChannelSuccess` → `clearSessionDeadWave` 提前解除。
+  旋钮：`wbSessionDeadWindowMs` / `wbSessionDeadMin` / `wbSessionDeadHoldMs`（0 = 关）。
+- 说明：Electron 网关没有「按账号分出口」的出口池，所以熔断 key 用 `channel`（≈上游的域）；
+  另外熔断期内普通新请求在选号前就被挡，只有已在途的成功或单号探活才会触发「提前解除」。
+- 自测：`tools/proxy-wb-session-dead-selftest.cjs`（分类 / 熔断门单元 / 真网关端到端）。
 
 
 ### 被 11128 拦住时怎么定位（排障指引）
@@ -840,7 +860,7 @@ for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failov
          proxy-wb-credits-align proxy-checkin-auto \
          proxy-wb-restricted proxy-wb-restricted-state proxy-wb-blocked \
          proxy-wb-appeal proxy-wb-chat-e2e proxy-workbuddy-activity \
-         proxy-wb-conversation-ids; do
+         proxy-wb-conversation-ids proxy-wb-session-dead; do
   d=$(mktemp -d); s=$(mktemp -d)
   AGENTHUB_DATA_DIR="$d" AGENT_SKILLS_HOME="$s" node "tools/$t-selftest.cjs" || echo "FAILED: $t"
 done

@@ -1,3 +1,42 @@
+# v1.97.0 更新说明
+
+**WorkBuddy 12153（会话/刷新令牌被上游吊销）单独处理，并加短窗多号止损熔断门，防止连串掉号。**
+
+依据 [yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel) 的
+`internal/server/session_dead_gate.go` 与 `internal/upstream/client.go`（2026-12-29）。
+
+## 为什么
+
+12153 不是普通 401：上游已经**吊销了该账号的会话 / refresh token**（ErrSessionDead）。
+旧逻辑对任何 401 都先尝试 refresh，失败后走 `relogin` 的「连续 3 次才判废」宽容路径——
+对 12153 这是错的：旧 RT 已作废，再 refresh 只是白撞，还可能被当作又一次「掉号」。
+
+更糟的是：一个号被吊销后旧实现会立刻换下一个号重发同一笔请求；叠上客户端自动重试波，
+可能在一分钟内把整池健康账号逐个送到上游当场吊销。
+
+## 现在的行为
+
+- `classifyUpstream` 见 `code=12153`，或正文含 `12153` / `Offline user session not found`
+  → **`session_dead`**（在普通 401 之前判定）
+- 该账号**立即置 `relogin`**（不等连续 3 次），`coolReason` 写明上游 12153
+- 遇到 12153 **不再尝试 refresh**；刷新接口自己返回 12153 时也会把该信号带进错误
+- **短窗多号止损熔断门**：同渠道 60 秒内出现 2 个**不同**账号的新 12153 → 该渠道暂停派发 2 分钟；
+  熔断期内后续请求在选号前就被挡回（503，**零上游调用**）；激活期内不续期；同号不重复计数；
+  任意成功（`noteChannelSuccess`）可提前解除
+- 旋钮：`wbSessionDeadWindowMs` / `wbSessionDeadMin` / `wbSessionDeadHoldMs`（hold=0 关闭）
+- 说明：Electron 网关没有「按账号分出口」的出口池，熔断 key 用 `channel`（≈ 上游的域）
+
+## 没跟的（仍是上轮说明）
+
+5.14.1 灰度的 `X-IDE-Version`/`X-Product-Version` 首方后台头、`X-Client-Platform-Version`、
+`X-Action-Id`/`X-Session-Id`；仅 npm CLI 2.192.0 才有的 `X-Channel-Type`；上游的
+`>2MiB 边缘重置探针`、`sessions/report|heartbeat|status` 待机保活与 Windows 设备画像。
+
+## 验证
+
+新增 `proxy-wb-session-dead`（8 项：12153 分类 / 熔断门单元 / 真网关端到端：两次 12153 → 503 熔断、
+零 refresh 请求、两号 relogin、熔断期零上游调用、解除后恢复）。核心自测 **37 套全绿**。
+
 # v1.96.0 更新说明
 
 **跟进官方 5.13.x 桌面对齐：国际版升到 5.13.4 / CLI 2.185.0，补齐对话身份头、会话链路、请求体新字段与请求体 gzip。**

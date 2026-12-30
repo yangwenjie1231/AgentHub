@@ -2727,6 +2727,12 @@ function makeWorkBuddy(channelId) {
           };
         }
         lastErr = (r.data && (r.data.message || r.data.msg)) || r.message || `刷新失败 HTTP ${r.status}`;
+        // 12153：refresh token 已被上游吊销（ErrSessionDead）——立刻返回带 sessionDead 标记，
+        // 不再试后面的 base（旧 RT 已废，继续撞只会白打）
+        const rTxt = String((r.data && JSON.stringify(r.data)) || r.text || r.message || lastErr || "");
+        if (/\b12153\b/.test(rTxt) || /Offline user session not found/i.test(rTxt)) {
+          return { ok: false, message: lastErr, sessionDead: true, body: rTxt, status: r.status };
+        }
       }
       return { ok: false, message: lastErr };
     },

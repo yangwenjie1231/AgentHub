@@ -473,6 +473,10 @@ async function attemptChat(channel, acc, model, body, emit, meta) {
     return await send(secrets);
   } catch (e) {
     if (e && e.status === 401) {
+      // 12153（会话/RT 已被吊销）：不尝试刷新，原样上抛给 classifyUpstream → session_dead。
+      // 对已吊销的 RT 再发 refresh 只会白撞，还可能把吊销扩散。
+      const sdText = String((e && (e.body || e.message)) || "");
+      if (Number(e.code) === 12153 || /\b12153\b/.test(sdText) || /Offline user session not found/i.test(sdText)) throw e;
       // 渠道级分类说是「账号前置门槛」（魔搭未绑云/未实名）时，**不要走刷新链路**：
       // 令牌是好的，刷新只会白转一圈 refresh_token（魔搭的 refresh 是一次性轮换，白白消耗），
       // 而且刷完重发仍是同一条门槛。打个标记让分类层认得（它已把 status 改写成 502）。
@@ -490,6 +494,12 @@ async function attemptChat(channel, acc, model, body, emit, meta) {
           ? { status: "online", coolUntil: 0, coolReason: "" }
           : { token: r.token, refreshToken: r.refreshToken, status: "online", coolUntil: 0, coolReason: "" });
         return await send({ token: r.token, refreshToken: r.refreshToken });
+      }
+      // 刷新返回 12153：把会话已吊销的信号带出去（否则这里新造的 Error 会丢掉原文，
+      // classifyUpstream 只能落进「连续 3 次才判废」的普通 relogin 路径）
+      const rTxt = String((r && (r.body || r.message)) || "");
+      if ((r && r.sessionDead) || /\b12153\b/.test(rTxt) || /Offline user session not found/i.test(rTxt)) {
+        throw Object.assign(new Error(r.message || "会话已失效（12153）"), { status: 401, code: 12153, body: rTxt });
       }
       // 触发计数与冷却交给 catch 侧的 applyCool 统一处理（classifyUpstream → relogin），
       // 这里只如实抛出：是短冷却重试还是判废由计数决定
@@ -649,6 +659,13 @@ function classifyUpstream(e, planLimit, channel, model, settings) {
   if (e && e.status === 403) {
     e.accessDenied = true; // 出口处把状态码换成 502（这里不改 e.status，否则二次分类认不出来）
     return { kind: "access_denied", switchable: true, status: 502 };
+  }
+  // 12153 会话/刷新令牌已被上游吊销（ErrSessionDead）：上游 401 + code=12153，或正文含
+  // "Offline user session not found" / "12153"。必须**立即判废**（不再走「连续 3 次才 relogin」
+  // 的宽容路径）：旧 RT 已被上游作废，重试只会白撞，还会被当作一次新的「掉号」。
+  const raw12153 = String((e && (e.body || e.message)) || "");
+  if (code === 12153 || /\b12153\b/.test(raw12153) || /\b12153\b/.test(msg) || /Offline user session not found/i.test(raw12153)) {
+    return { kind: "session_dead", switchable: true, status: 401 };
   }
   if (e && e.status === 401) return { kind: "relogin", switchable: true, status: 401 };
   if (e && e.status === 404) return { kind: "not_found", switchable: true, status: 404 }; // 短冷却不累计，防雪崩
@@ -815,6 +832,7 @@ function noteChannelSuccess(channel) {
   if (!channel) return;
   channelFailStreaks.delete(channel);
   pool.clearRestrictedWave(channel);
+  pool.clearSessionDeadWave(channel);
   if (channelHealth.has(channel)) {
     channelHealth.delete(channel);
     events.emit({ type: "channel-health", channel, state: "ok" });
@@ -901,6 +919,10 @@ function applyCool(accId, model, cls, message, raw) {
       // 连续 3 次凭证失效才判废（sessionDeadThreshold）；否则 60s 短冷却给重试机会
       if (pool.noteSessionDead(accId)) pool.coolAccount(accId, "relogin", `${message || "凭证失效"}（连续 3 次，请重新登录）`);
       else pool.coolAccountMs(accId, Date.now() + 60000, `${message || "凭证失效"}（短冷却重试）`);
+      return;
+    case "session_dead":
+      // 12153：refresh token 已被上游吊销 —— 立即置 relogin，不等连续 3 次
+      pool.coolAccount(accId, "relogin", `${message || "会话已失效"}（上游 12153：会话/刷新令牌已被吊销，请重新登录）`);
       return;
     case "account_blocked": {
       // 11140 账号级风控：冷却档位在 pool.coolAccount 里（2h），另外还要记「这一波」，
@@ -1368,6 +1390,20 @@ async function handleChat(req, res, settings, surface, convNotes) {
           triedChannels.push({ chan, accounts: [], note: "风控连坐暂停" });
           continue;
         }
+        // 12153 会话吊销短窗多号止损熔断门：同渠道 60s 内已有 2 个不同账号被吊销 refresh token
+        // → 暂停派发 2 分钟（不续期），期间一个上游请求都不发，保护池内其余健康号不被逐个送去作废。
+        const sdHold = pool.sessionDeadHeld(chan);
+        if (sdHold) {
+          if (!lastErr) {
+            const secs = Math.max(1, Math.ceil((sdHold.until - Date.now()) / 1000));
+            lastErr = Object.assign(
+              new Error(`渠道 ${chan} 因上游 12153 会话吊销连发已止损熔断暂停派发：约 ${secs}s 后自动恢复，期间不向上游发任何请求（请检查设备令牌/会话状态）`),
+              { status: 503, retryAfterMs: sdHold.until - Date.now() }
+            );
+          }
+          triedChannels.push({ chan, accounts: [], note: "12153 止损熔断" });
+          continue;
+        }
         // 单渠道在途已满：跳过先试备选（选路过滤，routing::at_concurrency_limit 的语义）。
         // 全部候选都满时由链尾的 lastErr 汇总成 429 如实上报——绝不能像旧全局闸门那样在进入
         // 渠道解析之前就把请求 429 掉（issue #106：一个渠道打满连带拒绝所有其它渠道）
@@ -1552,6 +1588,21 @@ async function handleChat(req, res, settings, surface, convNotes) {
               const rawUpstream = String(lastErr.body || lastErr.message || "");
               humanizeAccountBlocked(lastErr, cls, null);
               const coolInfo = applyCool(acc.id, targetModel, cls, lastErr.message, rawUpstream);
+              // 12153 会话吊销短窗多号止损熔断门（见 pool.noteSessionDeadBurst 注释）
+              if (cls.kind === "session_dead") {
+                const burst = pool.noteSessionDeadBurst(chan, (acc && (acc.uid || acc.id)) || "", settings);
+                if (burst.hold) {
+                  const secs = Math.max(1, Math.ceil((burst.until - Date.now()) / 1000));
+                  lastErr = Object.assign(
+                    new Error(`渠道 ${chan} 在 ${Math.round(burst.windowMs / 1000)}s 内连续 ${burst.count} 个账号返回 12153 会话吊销，已触发 ${secs}s 止损熔断（期间不向上游发请求，保护池内其余账号）`),
+                    { status: 503, retryAfterMs: burst.until - Date.now() }
+                  );
+                  oplog.log("warn", "上游风控", `渠道 ${chan} 12153 会话吊销止损熔断：${burst.count} 个账号 / ${Math.round(burst.windowMs / 1000)}s 窗口，暂停 ${secs}s`);
+                  events.emit({ type: "channel-health", channel: chan, state: "session_dead", until: burst.until });
+                  streamErr = null;
+                  break;
+                }
+              }
               // 11140 账号级风控：默认停手（换号会加重设备连坐），见 accountBlockedStop 注释
               const blockedHold = accountBlockedStop(cls, settings, restrictedRotations, coolInfo && coolInfo.restrictedHold);
               humanizeAccountBlocked(lastErr, cls, blockedHold.hold);
@@ -1729,6 +1780,20 @@ async function handleChat(req, res, settings, surface, convNotes) {
             const rawUpstream = String(e && (e.body || e.message) ? (e.body || e.message) : "");
             humanizeAccountBlocked(e, cls, null);
             const coolInfo = applyCool(acc.id, targetModel, cls, e.message, rawUpstream);
+            // 12153 会话吊销短窗多号止损熔断门（见 pool.noteSessionDeadBurst 注释）
+            if (cls.kind === "session_dead") {
+              const burst = pool.noteSessionDeadBurst(chan, (acc && (acc.uid || acc.id)) || "", settings);
+              if (burst.hold) {
+                const secs = Math.max(1, Math.ceil((burst.until - Date.now()) / 1000));
+                lastErr = Object.assign(
+                  new Error(`渠道 ${chan} 在 ${Math.round(burst.windowMs / 1000)}s 内连续 ${burst.count} 个账号返回 12153 会话吊销，已触发 ${secs}s 止损熔断（期间不向上游发请求，保护池内其余账号）`),
+                  { status: 503, retryAfterMs: burst.until - Date.now() }
+                );
+                oplog.log("warn", "上游风控", `渠道 ${chan} 12153 会话吊销止损熔断：${burst.count} 个账号 / ${Math.round(burst.windowMs / 1000)}s 窗口，暂停 ${secs}s`);
+                events.emit({ type: "channel-health", channel: chan, state: "session_dead", until: burst.until });
+                break;
+              }
+            }
             // 11140 账号级风控：默认停手（换号会加重设备连坐），见下方 accountBlockedStop 注释
             const blockedHold = accountBlockedStop(cls, settings, restrictedRotations, coolInfo && coolInfo.restrictedHold);
             humanizeAccountBlocked(e, cls, blockedHold.hold);
