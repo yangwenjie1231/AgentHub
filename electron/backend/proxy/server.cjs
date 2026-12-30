@@ -1146,6 +1146,9 @@ async function handleChat(req, res, settings, surface, convNotes) {
   const chatMeta = {
     conversationRequestId: crypto.randomBytes(16).toString("hex"),
     conversationId: util.stableConvId(body.messages) || "",
+    // baggage 的 workbuddy.client_send_time（Unix 毫秒）：官方同号重试沿用同一时刻，
+    // 这里在轮次外生成一次，重试/换号都复用（近似官方行为）。
+    clientSendTime: Date.now(),
     // 客户端原始请求头（只读引用）：部分渠道按头透传会话标识（AutoClaw 的 X-Session-Id 三头族），
     // 适配器按白名单取用，未列出的头一律不透传
     clientHeaders: req.headers,

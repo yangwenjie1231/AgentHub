@@ -2257,14 +2257,14 @@ function wbHeaders(channel, extra) {
  *   · X-Device-Name —— `encodeURIComponent(deviceName.slice(0,64))`，官方桌面端里就是
  *     机器名；这里按 macOS 画像固定 `MacBook Pro`（与其它设备指纹口径一致）
  *
- * ⚠ 只对**国内版**发：国际版 5.12.4 暂未引入这三个头（官方对照文档明确写了）。
- * 发多了就是「官方国际版不会产生的组合」。
+ * 两域都发：国际版 5.13.4（内置 CLI 2.185.0）起 device-report 提供者也存在于国际版，
+ * 对 /auth/state 同样附加这三个头（官方对照 2026-12-26 解包核对）。旧版 5.12.4/5.12.5 不发。
  *
  * 设备 id 用账号域里已有的确定性派生（同一台机器/同一登录链路恒定），不是每次新随机——
  * 官方是 stable device id，随机 id 会让上游看到「同一台机器每次登录都换设备」。
  */
 function wbLoginDeviceHeaders(channel) {
-  if (channel !== "workbuddy") return {};
+  if (channel !== "workbuddy" && channel !== "workbuddy_ai") return {};
   const crypto = require("node:crypto");
   // 稳定种子：取本机 data 目录路径（安装级稳定），派生小写 UUID v4
   let seed = "";

@@ -23,6 +23,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
 
 let failures = 0;
 function assert(cond, label, extra) {
@@ -34,9 +35,16 @@ async function main() {
   const seen = [];
   let failMode = "";
   const server = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      // 5.13.x 起对话请求体是 gzip（Content-Encoding: gzip）——假上游要自己解开再断言
+      let raw = Buffer.concat(chunks);
+      const ce = String(req.headers["content-encoding"] || "").toLowerCase();
+      if (ce.includes("gzip")) {
+        try { raw = zlib.gunzipSync(raw); } catch { /* 留原样，下面 JSON.parse 会暴露 */ }
+      }
+      const body = raw.toString("utf8");
       seen.push({ url: req.url, method: req.method, headers: { ...req.headers }, body });
       if (failMode === "500") {
         res.writeHead(500, { "content-type": "application/json" });
@@ -135,6 +143,12 @@ async function main() {
     assert(String(h.authorization || "").startsWith("Bearer "), "Bearer 鉴权");
     assert(!!h["b3"] && !!h["traceparent"], "带 b3 与 traceparent 组合头");
     assert(h["x-stainless-runtime"] === "node", "带 x-stainless-* 头族");
+    assert(h["x-feature-module"] === "local-task", "5.13.x 带 x-feature-module: local-task", h["x-feature-module"]);
+    assert(h["x-auth-method"] === "bearer", "带 x-auth-method: bearer", h["x-auth-method"]);
+    assert(!!h["x-userinfo"], "带 x-userinfo");
+    assert(h["content-encoding"] === "gzip", "请求体 gzip（content-encoding: gzip）", h["content-encoding"]);
+    assert(h["x-root-request-id"] === h["x-conversation-request-id"], "x-root-request-id = conversation request id");
+    assert(!!h["baggage"] && h["baggage"].includes("workbuddy.client_platform=pc"), "带 8 段 baggage");
 
     console.log("3. 出站体（请求体管线）");
     const sent = JSON.parse(req.body);

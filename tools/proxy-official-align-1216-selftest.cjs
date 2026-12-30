@@ -54,16 +54,19 @@ async function main() {
   console.log("1. 版本三件套（按域成对，CLI 用安装包内置版本）");
   await T("国内版 5.13.x + CLI 2.185.0", () => {
     assert(/^5\.13\.\d+$/.test(D.workbuddy.clientVersion), "国内版 clientVersion 应 5.13.x，实际 " + D.workbuddy.clientVersion);
-    assert(D.workbuddy.cliVersion === "2.185.0", "国内版 CLI 应 2.185.0，实际 " + D.workbuddy.cliVersion);
+    assert(/^2\.\d{3}\.\d+$/.test(D.workbuddy.cliVersion), "国内版 CLI 形态错: " + D.workbuddy.cliVersion);
     assert(
       D.workbuddy.userAgent === `WorkBuddy/${D.workbuddy.clientVersion} WorkBuddy/${D.workbuddy.clientVersion} CLI/${D.workbuddy.cliVersion}`,
       "国内版 UA 形状错: " + D.workbuddy.userAgent
     );
   });
-  await T("国际版 5.12.5 + CLI 2.181.0（HTTP Range 读 5.12.5 包内 package.json 实测）", () => {
-    assert(D.workbuddy_ai.clientVersion === "5.12.5", "国际版 clientVersion 应 5.12.5，实际 " + D.workbuddy_ai.clientVersion);
-    assert(D.workbuddy_ai.cliVersion === "2.181.0", "国际版 CLI 应 2.181.0，实际 " + D.workbuddy_ai.cliVersion);
-    assert(D.workbuddy_ai.userAgent === "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0", "国际版 UA 形状错: " + D.workbuddy_ai.userAgent);
+  await T("国际版 5.1x + 安装包内置 CLI（形状自洽，不写死具体版本）", () => {
+    assert(/^5\.1[0-9]\.\d+$/.test(D.workbuddy_ai.clientVersion), "国际版 clientVersion 形态错: " + D.workbuddy_ai.clientVersion);
+    assert(/^2\.\d{3}\.\d+$/.test(D.workbuddy_ai.cliVersion), "国际版 CLI 形态错: " + D.workbuddy_ai.cliVersion);
+    assert(
+      D.workbuddy_ai.userAgent === `WorkBuddy/${D.workbuddy_ai.clientVersion} workbuddy-ai/${D.workbuddy_ai.clientVersion} CLI/${D.workbuddy_ai.cliVersion}`,
+      "国际版 UA 形状错: " + D.workbuddy_ai.userAgent
+    );
   });
   await T("UA / catalogUA / billingUA 三者与版本号自洽（防版本号各写各的）", () => {
     for (const [n, c] of [["CN", D.workbuddy], ["AI", D.workbuddy_ai]]) {
@@ -88,14 +91,14 @@ async function main() {
     assert(h["x-stainless-runtime-version"] === "v22.21.1", "runtime 应 v22.21.1");
   });
 
-  console.log("3. X-Agent-Core 只国内版发");
+  console.log("3. X-Agent-Core（5.13.4 起两域都发）");
   await T("国内版对话头带 x-agent-core: agent-cli", () => {
     const h = adapters.get("workbuddy").headers({ uid: "u2", channel: "workbuddy" }, { token: "tk" });
     assert(h["x-agent-core"] === "agent-cli", "国内版应带 agent-cli，实际 " + h["x-agent-core"]);
   });
-  await T("国际版**不**带 x-agent-core（官方 2.181.0 尚未引入）", () => {
+  await T("国际版 5.13.4 起也带 x-agent-core: agent-cli", () => {
     const h = adapters.get("workbuddy_ai").headers({ uid: "u3", channel: "workbuddy_ai" }, { token: "tk" });
-    assert(!("x-agent-core" in h), "国际版不得带 x-agent-core，实际 " + h["x-agent-core"]);
+    assert(h["x-agent-core"] === "agent-cli", "国际版应带 agent-cli，实际 " + h["x-agent-core"]);
   });
   await T("X-Agent-Core 在强制同步字段里（否则旧磁盘配置锁死空值）", () => {
     const src = fs.readFileSync(RULES_SRC, "utf8");
@@ -126,12 +129,12 @@ async function main() {
     assert(/codeNum === 14022/.test(src), "流内映射应含 14022 → 402");
   });
 
-  console.log("5. 登录 auth/state 设备头（只国内版）");
-  await T("wbLoginDeviceHeaders：国内版给三项，国际版给空对象", () => {
+  console.log("5. 登录 auth/state 设备头（5.13.4 起两域都发）");
+  await T("wbLoginDeviceHeaders：两域都给三项", () => {
     const src = fs.readFileSync(DISCOVERY_SRC, "utf8");
     assert(/function wbLoginDeviceHeaders/.test(src), "应有 wbLoginDeviceHeaders");
     const seg = src.slice(src.indexOf("function wbLoginDeviceHeaders"), src.indexOf("function wbLoginDeviceHeaders") + 400);
-    assert(/if \(channel !== "workbuddy"\) return \{\}/.test(seg), "国际版必须直接返回空（不发）");
+    assert(/channel !== "workbuddy" && channel !== "workbuddy_ai"/.test(seg), "两域都应给设备头");
   });
   await T("设备 id 是小写 UUID v4 形状，且 Name 做了 URL 编码", () => {
     const src = fs.readFileSync(DISCOVERY_SRC, "utf8");

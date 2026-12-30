@@ -140,7 +140,8 @@ async function main() {
     assert(m.stepIndex === 0, "首轮（system+user）stepIndex 应为 0，实际 " + m.stepIndex);
     assert(m.agent && m.agent.depth === 0, "agent.depth 应为 0");
   });
-  await T("extra_vars.initiator：末尾是 user 写 user，末尾是 tool 不写", () => {
+  // 5.13.x（官方 2026-12-26 对照）：末尾是 user 写 "user"，tool / assistant 等非 user 写 "agent"
+  await T("extra_vars.initiator：末尾是 user 写 user，末尾是 tool 写 agent", () => {
     const ad = adapters.get("workbuddy_ai");
     const acc = { uid: "u-align-5", channel: "workbuddy_ai" };
     const b1 = ad.rewriteBody("glm-5.3", {
@@ -157,7 +158,7 @@ async function main() {
         { role: "tool", tool_call_id: "c1", content: "r" },
       ],
     }, acc);
-    assert((b2.extra_vars || {}).initiator === undefined, "末条 tool 不应写 initiator");
+    assert((b2.extra_vars || {}).initiator === "agent", "末条 tool 应写 initiator=agent");
   });
   await T("已有 extra_vars 的其它键被保留（官方是合并写入）", () => {
     const ad = adapters.get("workbuddy_ai");

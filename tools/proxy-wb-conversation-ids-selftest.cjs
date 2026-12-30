@@ -48,6 +48,7 @@ const mod = [
   extract("uuidFromHex16"),
   extract("uuidV4"),
   extract("wbConversationHeaders"),
+  extract("wbBuildBaggage"),
   "module.exports = { wbConversationHeaders, uuidFromHex16, uuidV4, stableConvAnchor };",
 ].join("\n");
 fs.writeFileSync(path.join(dir, "wch.cjs"), mod);

@@ -23,6 +23,7 @@ const os = require("node:os");
 const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
+const zlib = require("node:zlib");
 
 const tmp = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), "agenthub-wb-blocked-"));
 process.env.APPDATA = tmp; // config.cjs 纯 Node 模式退回 %APPDATA%\AgentHub
@@ -82,7 +83,12 @@ async function main() {
       // 复刻上游的校验顺序：先形状、后风控。体形状不对只回 11128，根本到不了 11140 那道闸
       // （探活请求体若不带 system 首条，就会卡在这一关而误报 inconclusive——这条规则守的就是它）
       let firstRole = "";
-      try { firstRole = String((JSON.parse(Buffer.concat(chunks).toString("utf8")).messages || [])[0]?.role || ""); } catch { /* 非法体下面照样按形状拒 */ }
+      try {
+        // 5.13.x 起请求体是 gzip（Content-Encoding: gzip）→ 假上游先解开再验形状
+        let raw = Buffer.concat(chunks);
+        if (String(req.headers["content-encoding"] || "").toLowerCase().includes("gzip")) raw = zlib.gunzipSync(raw);
+        firstRole = String((JSON.parse(raw.toString("utf8")).messages || [])[0]?.role || "");
+      } catch { /* 非法体下面照样按形状拒 */ }
       if (firstRole !== "system") {
         shapeRejects.n++;
         res.writeHead(400, { "content-type": "application/json" });

@@ -1,3 +1,59 @@
+# v1.96.0 更新说明
+
+**跟进官方 5.13.x 桌面对齐：国际版升到 5.13.4 / CLI 2.185.0，补齐对话身份头、会话链路、请求体新字段与请求体 gzip。**
+
+依据 [yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel) 2026-12-26 的最新
+`docs/official-client.md` 与 `internal/upstream/{headers,official_body}.go`（解包 5.13.2 / 5.13.4 逐函数比对），
+2026-12-30 实测更新接口：国际版 `5.13.4.47406245`、国内版 `5.13.2.46730741`。
+
+## 一、版本
+
+| | 桌面端 | 内置 CLI |
+|---|---|---|
+| 国内版 | 5.13.2（不变） | 2.185.0 |
+| 国际版 | 5.12.5 → **5.13.4** | 2.181.0 → **2.185.0** |
+
+- 国际版 5.13.4 起也发 `X-Agent-Core: agent-cli`（旧版 CLI 2.181.0 不发）。
+- 国内 `5.14.1` 目前仍是灰度版（更新接口只下发 5.13.2），**不跟灰度**。
+- 国际版 `/auth/state` 登录发起授权时也带设备头（`X-Device-Id` / `X-Channel-Device-Id` / `X-Device-Name`）。
+
+## 二、对话请求头（两域）
+
+| 头 | 值 |
+|---|---|
+| `X-Feature-Module` | `local-task`（此前缺失 / 空） |
+| `X-Auth-Method` | `bearer` |
+| `X-Userinfo` | Base64(JSON `{"uin":"<uid>","owner_uin":"<企业id>","token_source":"bearer"}`)，个人号省略 owner_uin |
+| `X-Root-Request-ID` | 与 `X-Conversation-Request-ID` 同值（此前是另一个 trace id） |
+| `baggage` | 8 段 W3C baggage：`buddyId=,buddyName=,workbuddy.prompt_request_id,workbuddy.client_send_time,codebuddy.session_id,workbuddy.client_platform=pc,codebuddy.conversation_request_id,x-agent-intent=craft` |
+
+## 三、请求体新字段
+
+| 字段 | 说明 |
+|---|---|
+| `extra_vars.harnessMetadata.contextWindowId` | UUIDv7，按账号+会话稳定派生（同会话重试不变、不同账号隔离） |
+| `extra_vars.interactionType` | 带 messages 时补 `"prompt"` |
+| `extra_vars.initiator` | 末尾 user → `"user"`；末尾 tool/assistant 等非 user → `"agent"`（旧版不写） |
+| `reasoning_summary` | 带思考档位（`reasoning_effort` / `reasoningEffort` / `reasoning.effort` 字符串，或 `thinking.type="enabled"`）时补 `"auto"`；`disabled` 不触发 |
+
+## 四、请求体 gzip
+
+两域 `productFeatures.RequestBodyGzip=true`：官方对话的**非空 POST** 请求体直接 `gzipSync` 并写
+`Content-Encoding: gzip`（**无最小字节阈值**）。现已默认开启；若上游回 `415` 或 `400 + 11101`
+（gzip 无法解析），自动**回退明文重试一次**。可用环境变量 `WB2A_UPSTREAM_GZIP=0` 关闭。
+
+## 还没跟的
+
+- 5.14.1 灰度才有的后台头（`X-IDE-Version`/`X-Product-Version` 首方请求、`X-Client-Platform-Version`、`X-Action-Id`/`X-Session-Id`）
+- `X-Channel-Type`（仅 npm CLI 2.192.0，桌面端不发）
+- 上游自己的可靠性功能：12153 熔断、>2MiB 边缘重置探针、`sessions/report|heartbeat|status`、Windows 设备画像、外部设备令牌集中托管
+
+## 验证
+
+新增 `proxy-official-align-1230`（18 项：新头 / baggage / 请求体 / gzip 与 415、11101 回退）。
+网关自测已跑：核心 35 套全绿（含新加的 1216、1230、credits-align）。其余环境中依赖真实凭据/独立沙箱的
+老自测未全绿（与本次改动无关，已逐项确认）。
+
 # v1.95.0 更新说明
 
 **中转站模式开关：上游自带大号池的中转站，403 先同号重试再冷却。**

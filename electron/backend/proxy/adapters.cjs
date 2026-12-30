@@ -14,6 +14,7 @@
 // WorkBuddy CN 与国际版共享适配器核心，配置层隔离、代码零复制
 "use strict";
 const crypto = require("node:crypto");
+const zlib = require("node:zlib");
 const rules = require("./rules.cjs");
 const store = require("./store.cjs");
 const util = require("./util.cjs");
@@ -1255,22 +1256,28 @@ function wbConversationHeaders(body, meta, account) {
   //   会话 id 就会变——而会话 id 必须跨轮恒等（官方抓包实证）。
   const rawConv = body && (body.conversation_id || body.conversationId);
   const conv16 = String(rawConv || "").trim() || stableConvAnchor(body && body.messages);
+  const convId = conv16 ? uuidFromHex16(conv16) : uuidV4();
+  // 轮次 id：官方是会话级稳定（同一会话多轮复用），按会话锚点派生
+  const convReqId = conv16 ? tsHex + sha256Hex(conv16 + "|req").slice(0, 24) : traceId;
+  const msgId = tsHex + rand24();
+  // 5.13.x 桌面端：X-Trace-ID = 入站透传或 conversationRequestId；X-Root-Request-ID = 轮次 id
+  const traceFinal = fromMeta || convReqId;
   const h = {
     // 会话 id：UUID 形态（官方如此），由稳定的会话锚点确定性派生 —— 同一会话恒等
-    "x-conversation-id": conv16 ? uuidFromHex16(conv16) : uuidV4(),
+    "x-conversation-id": convId,
     // 请求 id：官方是**会话级**稳定（同一会话多轮复用），故同样按会话锚点派生
-    "x-conversation-request-id": conv16 ? tsHex + sha256Hex(conv16 + "|req").slice(0, 24) : traceId,
+    "x-conversation-request-id": convReqId,
     // 消息 id：**每请求唯一**
-    "x-conversation-message-id": tsHex + rand24(),
-    "x-request-id": tsHex + rand24(),
+    "x-conversation-message-id": msgId,
+    "x-request-id": msgId,
     // 追踪族：每请求一个（官方用 b3/traceparent 组合头，这里沿用既有形态）
-    "x-root-request-id": traceId,
-    "x-trace-id": traceId,
-    "x-b3-traceid": traceId,
-    "x-b3-spanid": traceId.slice(0, 16),
+    // 5.13.x：X-Root-Request-ID 与 X-Conversation-Request-ID 同值
+    "x-root-request-id": convReqId,
+    "x-trace-id": traceFinal,
+    "x-b3-traceid": traceFinal,
+    "x-b3-spanid": traceFinal.slice(0, 16),
     "x-b3-sampled": "1",
   };
-  h["x-request-id"] = h["x-conversation-message-id"];
   // acp-connection-id：**账号级**稳定（官方语义是「连接」，可跨会话复用）。
   // 同一账号的多次请求必须复用同一个值——每请求新造同样是反代特征。
   h["acp-connection-id"] = account && account.uid
@@ -1282,7 +1289,71 @@ function wbConversationHeaders(body, meta, account) {
   const spanId = h["x-b3-spanid"];
   h["b3"] = `${h["x-b3-traceid"]}-${spanId}-1`;
   h["traceparent"] = `00-${h["x-b3-traceid"]}-${spanId}-01`;
+  // 5.13.x 桌面端对话的 8 段 W3C baggage 头（官方 node.js + codebuddy-lite-wb.mjs 实测形态）：
+  //   buddyId=,buddyName=,workbuddy.prompt_request_id=<32hex 轮次>,workbuddy.client_send_time=<ms>,
+  //   codebuddy.session_id=<会话 id>,workbuddy.client_platform=pc,
+  //   codebuddy.conversation_request_id=<轮次>,x-agent-intent=craft
+  // 客户端 send time 由 server 在轮次外生成一次（同号重试沿用），缺省用当前时刻。
+  const clientSend = Number(meta && meta.clientSendTime) > 0 ? Number(meta.clientSendTime) : Date.now();
+  const bag = wbBuildBaggage(convId, convReqId, clientSend);
+  if (bag) h["baggage"] = bag;
   return h;
+}
+
+/** 构造官方 5.13.x 桌面端对话的 W3C baggage（8 段）。超过 8192 字节返回空（同官方不上报）。 */
+function wbBuildBaggage(convId, convReqId, clientSendTimeMs) {
+  const parts = ["buddyId=", "buddyName="];
+  if (/^[0-9a-f]{32}$/.test(String(convReqId || ""))) parts.push("workbuddy.prompt_request_id=" + convReqId);
+  parts.push("workbuddy.client_send_time=" + String(Math.floor(Number(clientSendTimeMs) || Date.now())));
+  if (convId) parts.push("codebuddy.session_id=" + encodeURIComponent(convId));
+  parts.push("workbuddy.client_platform=pc");
+  if (convReqId) parts.push("codebuddy.conversation_request_id=" + encodeURIComponent(convReqId));
+  parts.push("x-agent-intent=craft");
+  const bag = parts.join(",");
+  return Buffer.byteLength(bag, "utf8") > 8192 ? "" : bag;
+}
+
+/** 5.13.x 对话思考档位判定（对齐官方 injectReasoningSummaryIfNeeded）：
+ *  reasoning_effort / reasoningEffort / reasoning.effort 任一为字符串，或 thinking.type="enabled"。
+ *  thinking.type="disabled" 不触发。 */
+function wbHasReasoningEffort(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  if (typeof obj.reasoning_effort === "string") return true;
+  if (typeof obj.reasoningEffort === "string") return true;
+  if (obj.reasoning && typeof obj.reasoning === "object" && typeof obj.reasoning.effort === "string") return true;
+  if (obj.thinking && typeof obj.thinking === "object" &&
+      String(obj.thinking.type || "").trim().toLowerCase() === "enabled") return true;
+  return false;
+}
+
+/** 上游是否明确拒绝了 gzip 请求体（415，或 400 + 11101 且文案提到 gzip/解压/编码）。
+ *  命中则回退明文重试一次（官方 GzipRequestProcessor 同样在压错时回退原文）。 */
+function wbGzipRejected(e) {
+  if (!e) return false;
+  if (Number(e.status) === 415) return true;
+  if (Number(e.status) === 400) {
+    const s = String(e.body || e.message || "");
+    return /\b11101\b/.test(s) && /gzip|compress|decompress|encoding|解压|压缩/i.test(s);
+  }
+  return false;
+}
+
+/** contextWindowId：按账号+会话稳定派生的 UUIDv7（官方 harnessMetadata.contextWindowId）。
+ *  与上游实现同构：时间前缀取进程启动毫秒，后 10 字节为 sha256("wb2a:ctxwin:"+uid+"\0"+conv) 前 10 字节。 */
+const WB_CTXWIN_START_MS = Date.now();
+function wbContextWindowID(uid, conversationId, conversationRequestId) {
+  let seed = String(conversationId || "") || String(conversationRequestId || "");
+  if (!seed) seed = "\u0000no-conversation";
+  if (uid) seed = String(uid) + "\u0000" + seed;
+  const sum = crypto.createHash("sha256").update("wb2a:ctxwin:" + seed).digest();
+  const b = Buffer.alloc(16);
+  let ms = BigInt(WB_CTXWIN_START_MS);
+  for (let i = 5; i >= 0; i--) { b[i] = Number(ms & 0xffn); ms >>= 8n; }
+  sum.copy(b, 6, 0, 10);
+  b[6] = (b[6] & 0x0f) | 0x70; // version 7
+  b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
+  const h = b.toString("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
 function sha256Hex(s) {
@@ -1481,6 +1552,15 @@ function makeWorkBuddy(channelId) {
       const c = this.cfg();
       const origin = c.origin || (channelId === "workbuddy_ai" ? "https://www.workbuddy.ai" : "https://www.codebuddy.cn");
       const ideName = c.ideName || "WorkBuddy";
+      // X-Userinfo：Base64(JSON)，键序 { uin, [owner_uin], token_source: "bearer" }
+      // （官方 5.13.x 桌面端对话头；个人号无 owner_uin 时省略该键）
+      let xUserinfo = "";
+      if (account && account.uid) {
+        const payload = { uin: String(account.uid) };
+        if (account.enterpriseId) payload.owner_uin = String(account.enterpriseId);
+        payload.token_source = "bearer";
+        xUserinfo = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+      }
       const h = {
         "content-type": "application/json",
         "accept": "application/json, text/event-stream",
@@ -1533,6 +1613,14 @@ function makeWorkBuddy(channelId) {
         // 所以取值来自渠道配置（国内版 agentCore="agent-cli"，国际版留空），不写死在这里——
         // 写死会让国际版多出一个官方国际版不会发的头。
         ...(c.agentCore ? { "x-agent-core": c.agentCore } : {}),
+        // 5.13.x 桌面端本地任务主对话（两域）：X-Feature-Module: local-task
+        // （联网搜索不发，仅独立 CLI 才是 cli_local）。旧版按静态默认发空值。
+        ...(c.featureModule ? { "x-feature-module": c.featureModule } : {}),
+        // 桌面端 5.13.2 / 5.13.4 起对话固定带 X-Auth-Method: bearer 与 X-Userinfo
+        // （Base64(JSON {"uin":uid,"owner_uin":enterpriseId?,"token_source":"bearer"})，
+        //  个人号省略 owner_uin）。登录/刷新/积分/联网搜索/网页等非对话请求不发。
+        "x-auth-method": "bearer",
+        ...(xUserinfo ? { "x-userinfo": xUserinfo } : {}),
         // OpenAI SDK 的标准头族：官方桌面端每条请求都带（抓包实证），Buddy2api 也带。
         // 缺这一族会被判「不像官方客户端」——它标记的是「请求由 Node 的官方 OpenAI SDK 发出」。
         // 版本：5.13.1 / 5.12.4 起官方由 6.25.0 升到 7.39.0（两域同版，2026-12-14 实包核对）
@@ -1818,6 +1906,10 @@ function makeWorkBuddy(channelId) {
       }
       util.normalizeReasoningEffort(out, catEntry && catEntry.reasoning);
       if (out.reasoning_effort != null && !out.reasoning_effort) delete out.reasoning_effort;
+      // 5.13.x 内置 CLI 2.185.0：带了思考档位（reasoning_effort / reasoningEffort / reasoning.effort
+      // 任一为字符串，或 thinking.type="enabled"）时补 reasoning_summary: "auto"；
+      // thinking.type="disabled" 不触发。客户端已显式带 reasoning_summary 则保留。
+      if (out.reasoning_summary == null && wbHasReasoningEffort(out)) out.reasoning_summary = "auto";
       // prompt_cache_key（账号段硬隔离，跨账号绝不碰撞——防命中错账号前缀缓存）
       if (!out.prompt_cache_key) {
         out.prompt_cache_key = util.promptCacheKey((account && account.uid) || "", String(out.conversation_id || ""));
@@ -1852,14 +1944,21 @@ function makeWorkBuddy(channelId) {
         if (ev.harnessMetadata == null) {
           const msgs = Array.isArray(out.messages) ? out.messages : [];
           const stepIndex = Math.max(0, msgs.length - 2); // 首轮 system+user=2 → 0
-          const meta = { schemaVersion: 1, harnessVersion: String(c.cliVersion || "2.181.0"), stepIndex, agent: { depth: 0 } };
+          const ctxWin = wbContextWindowID((account && account.uid) || "", String(out.conversation_id || ""), "");
+          const meta = { schemaVersion: 1, harnessVersion: String(c.cliVersion || "2.185.0"), stepIndex, contextWindowId: ctxWin, agent: { depth: 0 } };
           ev.harnessMetadata = JSON.stringify(meta);
         }
         if (ev.initiator == null) {
           const last = Array.isArray(out.messages) && out.messages.length ? out.messages[out.messages.length - 1] : null;
-          // 官方只认末尾是「普通 user」的情形；tool 等角色不写
-          if (last && String(last.role || "").toLowerCase() === "user") ev.initiator = "user";
+          // 5.13.x：末尾 user → "user"；末尾是 tool / assistant / system 等非 user → "agent"；
+          // messages 为空时不写。
+          if (last) {
+            const role = String(last.role || "").trim().toLowerCase();
+            ev.initiator = role === "user" ? "user" : "agent";
+          }
         }
+        // 5.13.x：带 messages 数组时补 interactionType: "prompt"
+        if (ev.interactionType == null && Array.isArray(out.messages)) ev.interactionType = "prompt";
         if (Object.keys(ev).length) out.extra_vars = ev;
       } catch (e) {
         // ⚠ 不要静默吞掉：这个块曾经因为作用域里没有 c（ReferenceError）而整体失效，
@@ -1886,17 +1985,36 @@ function makeWorkBuddy(channelId) {
       let resp = null;
       let cancelTimer = () => {};
       let lastErr = null;
+      // ===== 5.13.x 官方内置 CLI 的 GzipRequestProcessor =====
+      // 两域 product.json 的 RequestBodyGzip 均为 true：SaaS 官方入口的非空 POST 请求体
+      // 在链路头之前执行 gzipSync 并带 Content-Encoding: gzip（无最小字节阈值）。
+      // 若上游 415 或 400+11101（gzip 无法解析），自动回退明文重试一次（同 URL）。
+      // 可用 process.env.WB2A_UPSTREAM_GZIP=0 或 c.requestGzip=false 关闭。
+      const gzipOn = c.requestGzip !== false && String(process.env.WB2A_UPSTREAM_GZIP || "") !== "0";
+      let wire = payload;
+      let gzPayload = false;
+      if (gzipOn && payload) {
+        try { wire = zlib.gzipSync(Buffer.from(payload, "utf8")); gzPayload = true; } catch { wire = payload; gzPayload = false; }
+      }
       for (const url of urls) {
-        try {
-          const r = await fetchStream(url, { method: "POST", headers, body: payload, firstByteMs: firstByteBudgetMs(payload) });
-          resp = r.resp;
-          cancelTimer = r.cancelTimer;
-          break;
-        } catch (e) {
-          lastErr = e;
-          // 仅 404/405（路径不存在）换下一候选，其余错误直接上抛分类
-          if (!e || (e.status !== 404 && e.status !== 405)) throw e;
+        let usingGzip = gzPayload;
+        for (let attempt = 0; attempt < 2 && !resp; attempt++) {
+          const hh = usingGzip ? { ...headers, "content-encoding": "gzip" } : headers;
+          try {
+            const r = await fetchStream(url, { method: "POST", headers: hh, body: usingGzip ? wire : payload, firstByteMs: firstByteBudgetMs(payload) });
+            resp = r.resp;
+            cancelTimer = r.cancelTimer;
+            break;
+          } catch (e) {
+            lastErr = e;
+            // gzip 被上游拒绝 → 回退明文重试一次（同一个 URL）
+            if (usingGzip && wbGzipRejected(e)) { usingGzip = false; continue; }
+            // 仅 404/405（路径不存在）换下一候选，其余错误直接上抛分类
+            if (e && (e.status === 404 || e.status === 405)) break;
+            throw e;
+          }
         }
+        if (resp) break;
       }
       if (!resp) throw lastErr || new Error("上游不可达");
       let settled = false;

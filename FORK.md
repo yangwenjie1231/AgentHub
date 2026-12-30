@@ -642,9 +642,9 @@ curl 'https://www.workbuddy.ai/v2/update?platform=workbuddy-win32-x64-user&versi
 curl 'https://copilot.tencent.com/v2/update?platform=workbuddy-win32-x64-user&version=5.0.0'   # 国内版
 ```
 
-2026-12-24 实测：国际版 `5.12.5.46571376`、国内版 `5.13.2.46730741`；内置 CLI
-两域分别为 **`2.181.0` / `2.185.0`**（均由 HTTP Range 直读安装包内 `cli/package.json` 确认）。
-2026-11-29 时还是国际 `5.11.7` / 国内 `5.11.3` + CLI `2.176.0`。
+2026-12-30 实测：国际版 `5.13.4.47406245`、国内版 `5.13.2.46730741`；内置 CLI 两域都是
+**`2.185.0`**（社区解包 + 官方对照）。国内 `5.14.1` 仍为灰度（更新接口只下发 5.13.2），**不跟灰度版**。
+2026-12-24 时还是国际 `5.12.5.46571376` + CLI `2.181.0` / 国内 `5.13.2` + `2.185.0`。
 
 #### ⚠ 铁律：UA 的 CLI 段必须用「安装包内置」版本，不能用 npm 最新版
 
@@ -683,10 +683,36 @@ npm 上 `@tencent-ai/codebuddy-code` 几乎每天发版（11-25 已到 2.187.0�
 | --- | --- | --- |
 | `cache_retention` | 对未带该字段的官方模型请求自动补 `"long"`（`CODEBUDDY_DISABLE_PROMPT_CACHING_1H` 为真时 `"short"`） | 未带则补 `"long"`，保留显式值 |
 | `extra_vars.harnessMetadata` | **JSON 字符串**，含 `schemaVersion:1`、`harnessVersion:<cli>`、`stepIndex`、`agent.depth:0` | 已补；`stepIndex` 按消息数推导（`max(0, msgs-2)`） |
-| `extra_vars.initiator` | 末尾是普通 `role:"user"` 时写 `"user"`，是 `tool` 等不写 | 已补 |
+| `extra_vars.initiator` | 5.13.x：末尾 `role:"user"` 写 `"user"`，其余非空角色（tool/assistant 等）写 `"agent"` | 已补（5.11.x 时是「非 user 不写」，5.13.x 已改） |
 
 ⚠ 实现这类字段时**不要用空 catch 吞异常**：本次 `harnessMetadata` 曾因作用域里没有
 `const c`（ReferenceError）整体失效，被空 catch 藏了一整轮才发现。现在失败会记 warn 日志。
+
+### 5.13.x 桌面端对齐（2026-12-26 对照 / 12-30 实测）
+
+这一轮官方把对话请求的「会话链路 + 身份头 + 请求体 + 压缩」补了一整套，本地此前都没有：
+
+| 项 | 官方规则（两域一致，除版本） | 本地落点 |
+| --- | --- | --- |
+| 国际版版本 | 桌面端 `5.13.4`、内置 CLI `2.185.0`（国内保持 `5.13.2` / `2.185.0`；`5.14.1` 灰度不跟） | `rules.cjs` |
+| `X-Agent-Core` | 5.13.4 起**两域都发** `agent-cli`（旧版国际 2.181.0 不发） | `rules.cjs` `agentCore` |
+| `X-Feature-Module` | 本地任务主对话固定 `local-task`（联网搜索不发） | `rules.cjs` `featureModule`（已入 FORCE） |
+| `X-Auth-Method` / `X-Userinfo` | 对话带 `bearer`；Userinfo = Base64(JSON `{uin,[owner_uin],token_source:"bearer"}`) | `adapters.headers()` |
+| `X-Root-Request-ID` | = `X-Conversation-Request-ID`（旧实现是 traceId，不等） | `wbConversationHeaders` |
+| `baggage` | 8 段：`buddyId=,buddyName=,workbuddy.prompt_request_id,workbuddy.client_send_time,codebuddy.session_id,workbuddy.client_platform=pc,codebuddy.conversation_request_id,x-agent-intent=craft` | `wbBuildBaggage`（`clientSendTime` 由 server 轮次外生成） |
+| 请求体 `contextWindowId` | `harnessMetadata` 内 UUIDv7，按账号+会话稳定派生（沙箱进程启动毫秒作时间前缀） | `wbContextWindowID` |
+| 请求体 `interactionType` | 带 messages 时补 `"prompt"` | `rewriteBody` |
+| `reasoning_summary` | `reasoning_effort` / `reasoningEffort` / `reasoning.effort` 字符串 或 `thinking.type="enabled"` → `"auto"`；disabled 不触发 | `rewriteBody` + `wbHasReasoningEffort` |
+| 请求体 gzip | 两域 `RequestBodyGzip=true`：非空 POST gzipSync + `Content-Encoding: gzip`（无阈值）；415 或 400+11101 回退明文重试一次 | `chat()`；`WB2A_UPSTREAM_GZIP=0` / `c.requestGzip=false` 可关 |
+| 登录设备头 | 5.13.4 起**国际版** `/auth/state` 也带 `X-Device-Id`/`X-Channel-Device-Id`/`X-Device-Name` | `discovery.wbLoginDeviceHeaders` |
+
+**未跟的**（明确不是 5.13.x 稳定版行为或属于上游自己的可靠性功能）：5.14.1 灰度的
+`X-IDE-Version`/`X-Product-Version` 首方后台头、`X-Client-Platform-Version`、`X-Action-Id`/`X-Session-Id`；
+`X-Channel-Type` 仅 npm CLI 2.192.0（桌面端不发）；上游的 12153 熔断、>2MiB 边缘重置探针、
+`sessions/report|heartbeat|status` 待机保活与 Windows 设备画像。
+
+⚠ gzip 会让本地假上游测试失效：任何 mock WorkBuddy `chat` 的自测必须在读 body 前按
+`content-encoding: gzip` 解压（`proxy-wb-chat-e2e` / `proxy-wb-blocked` 已改）。
 
 
 ### 被 11128 拦住时怎么定位（排障指引）
@@ -810,6 +836,8 @@ for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failov
          proxy-desensitize proxy-credit-floor \
          proxy-client-version proxy-rules-identity-sync \
          proxy-incognito proxy-official-align \
+         proxy-official-align-1216 proxy-official-align-1230 \
+         proxy-wb-credits-align proxy-checkin-auto \
          proxy-wb-restricted proxy-wb-restricted-state proxy-wb-blocked \
          proxy-wb-appeal proxy-wb-chat-e2e proxy-workbuddy-activity \
          proxy-wb-conversation-ids; do

@@ -290,6 +290,9 @@ const DEFAULTS = {
       // X-Agent-Core：内置 CLI 2.185.0（国内版 5.13.1）起对模型请求与联网搜索无条件附加 "agent-cli"。
       // 国际版 5.12.4 内置的 2.181.0 **尚未引入**，故只在国内版配置里给（见 adapters 注释）。
       agentCore: "agent-cli",
+      // X-Feature-Module：5.13.2 / 5.13.4 的本地任务主对话固定发 local-task（两域），
+      // 联网搜索不发；仅独立 CLI 模式才是 cli_local。旧版按静态默认发空值。
+      featureModule: "local-task",
       modelsUrl: "https://copilot.tencent.com/console/enterprises/personal/models",
       // v3 客户端权威目录（主路，含倍率/能力/上下文元数据）：必须用三段式 CLI UA，否则 400 code 12403
       modelsV3Url: "https://copilot.tencent.com/v3/config",
@@ -308,10 +311,10 @@ const DEFAULTS = {
       billingBase: "https://www.workbuddy.ai",
       origin: "https://www.workbuddy.ai",
       // 版本三件套必须跟官方客户端同步更新——上游按它做渠道校验，过期即 400/11128。
-      // 取值来自官方**更新接口实测**（2026-12-16：www.workbuddy.ai/v2/update?
-      // platform=workbuddy-win32-x64-user → 5.12.5.46571376；CN 域同日为 5.13.1.46203104）
-      // 与安装包内置 CLI：国际版 **2.181.0**（2026-12-16 用 HTTP Range 直读 5.12.5 macOS 包内
-      // cli/package.json 实测确认），国内版 **2.185.0**。
+      // 取值来自官方**更新接口实测**（2026-12-30：www.workbuddy.ai/v2/update?
+      // platform=workbuddy-win32-x64-user → 5.13.4.47406245；CN 域同日为 5.13.2.46730741）
+      // 与安装包内置 CLI：国际版升到 **2.185.0**（5.13.4，社区解包核对），国内版 **2.185.0**。
+      // 注：国内 5.14.1 目前是「灰度中」，官方公网更新接口仍下发 5.13.2，故不切灰度版。
       //
       // ⚠⚠ 铁律：UA 里的 CLI 段必须用**安装包内置**的版本，不能用 npm 上的最新版。
       //   依据 yreidev/workbuddy2api-panel 的 official-client.md（解包 macOS 安装包逐函数比对）：
@@ -320,11 +323,11 @@ const DEFAULTS = {
       //   本仓库曾发 5.9.4 + CLI 2.182.0（npm 值）——那是官方不可能产生的组合，
       //   等于自报一个不存在的客户端。2026-11-29 改为安装包内置的 2.176.0。
       //   升级时：桌面端版本取更新接口，CLI 版本取安装包 cli/product.json，两者必须成对。
-      clientVersion: "5.12.5",
-      cliVersion: "2.181.0",
+      clientVersion: "5.13.4",
+      cliVersion: "2.185.0",
       // 平台段必须 WorkBuddy AI，送错触发 403 code 11140 request illegal
-      userAgent: "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
-      billingUA: "WorkBuddy/5.12.5",
+      userAgent: "WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0",
+      billingUA: "WorkBuddy/5.13.4",
       ideName: "WorkBuddy",
       // 官方客户端实发值就是 "SaaS"（抓包证实），不是 ideName
       productCode: "SaaS",
@@ -338,12 +341,15 @@ const DEFAULTS = {
       // OpenAI Node SDK 7.39.0（5.12.4 起由 6.25.0 升级，两域同版）
       stainlessPackageVersion: "7.39.0",
       stainlessRuntimeVersion: "v22.21.1",
-      // ⚠ 国际版**不发** X-Agent-Core：内置 CLI 2.181.0 尚未引入（国内版 2.185.0 才有）。
-      // 故意留空——补上会让国际版请求带一个官方国际版不会发的头。
-      agentCore: "",
+      // 国际版 5.13.4 内置 CLI 升到 2.185.0 后**也发** X-Agent-Core: agent-cli
+      // （官方对照 2026-12-26：两域对话与联网搜索均固定发送）。旧版 5.12.4/5.12.5 的 2.181.0 不发。
+      agentCore: "agent-cli",
+      // X-Feature-Module：5.13.2 / 5.13.4 的本地任务主对话固定发 local-task（两域），
+      // 联网搜索不发；仅独立 CLI 模式才是 cli_local。旧版按静态默认发空值。
+      featureModule: "local-task",
       modelsUrl: "https://www.workbuddy.ai/console/enterprises/personal/models",
       modelsV3Url: "https://www.workbuddy.ai/v3/config",
-      catalogUA: "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0",
+      catalogUA: "WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0",
       pluginBase: "https://www.workbuddy.ai",
       refreshSource: "plugin",
       deviceToken: "",
@@ -816,7 +822,7 @@ const FORCE_IDENTITY_FIELDS = [
   "clientProduct", "clientPlatform",
   // 5.13.x 新增：OpenAI SDK 版本（X-Stainless-Package-Version 由 6.25.0 → 7.39.0）与
   // X-Agent-Core（仅国内版）。同样是身份数据，必须随代码升级生效。
-  "agentCore",
+  "agentCore", "featureModule",
 ];
 
 function forceUpstreamIdentity(file, cur, defaults) {
