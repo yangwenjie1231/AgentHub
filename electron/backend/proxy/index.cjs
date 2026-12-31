@@ -404,6 +404,51 @@ let lastAutoCheckinDay = {};
 let autoDeferredUntil = {};
 // 各渠道串行跑的运行标志：checkinBatch 有全局互斥，并行发起会让后一个渠道直接被拒
 let autoRunning = false;
+// ===== 会话心跳（官方 SessionPresenceService / 5.13.2+）：每 60s 检查一次，按服务端
+// next_heartbeat_seconds 间隔发 POST /v2/plugin/auth/sessions/heartbeat（10s–3600s 夹逼）。
+// 仅对 status==="online" 的 WorkBuddy 账号发；失败只记下次重试，绝不刷新令牌。
+let sessionHeartbeatTimer = null;
+let sessionHeartbeatRunning = false;
+const sessionHeartbeatNextAt = new Map(); // accountId → 下次允许发心跳的时刻
+const SESSION_HEARTBEAT_TICK_MS = 60000;
+
+async function sessionHeartbeatTick() {
+  if (sessionHeartbeatRunning) return;
+  sessionHeartbeatRunning = true;
+  try {
+    for (const channel of ["workbuddy", "workbuddy_ai"]) {
+      if (!channelOn(channel)) continue;
+      const ad = adapters.get(channel);
+      if (!ad || typeof ad.heartbeatSession !== "function") continue;
+      let rows = [];
+      try { rows = store.listAccounts(channel) || []; } catch { rows = []; }
+      for (const row of rows) {
+        if (!row || row.status !== "online") continue;
+        if (Date.now() < (sessionHeartbeatNextAt.get(row.id) || 0)) continue;
+        try {
+          const acc = store.getAccount(row.id);
+          const secrets = store.accountSecrets(acc);
+          const r = await ad.heartbeatSession(acc, secrets);
+          if (r && r.ok) {
+            const interval = Number(r.intervalSeconds) > 0 ? Number(r.intervalSeconds) : 1800;
+            sessionHeartbeatNextAt.set(row.id, Date.now() + interval * 1000);
+          } else {
+            sessionHeartbeatNextAt.set(row.id, Date.now() + 5 * 60000);
+          }
+        } catch { sessionHeartbeatNextAt.set(row.id, Date.now() + 5 * 60000); }
+      }
+    }
+  } finally { sessionHeartbeatRunning = false; }
+}
+function startSessionHeartbeat() {
+  if (sessionHeartbeatTimer) return;
+  sessionHeartbeatTimer = setInterval(() => { sessionHeartbeatTick().catch(() => {}); }, SESSION_HEARTBEAT_TICK_MS);
+  if (sessionHeartbeatTimer.unref) sessionHeartbeatTimer.unref();
+}
+function stopSessionHeartbeat() {
+  if (sessionHeartbeatTimer) clearInterval(sessionHeartbeatTimer);
+  sessionHeartbeatTimer = null;
+}
 
 /** 抖动偏移（毫秒）：同一天同一渠道确定性伪随机（FNV-1a），跨天重算——
  *  到点后随机延迟 0~jitterMin 分钟执行，避免所有用户整点同时打上游 */
@@ -535,6 +580,7 @@ async function boot() {
   } catch { /* 迁移失败不阻断启动，号池页仍可手动修复 */ }
   credits.startScheduler(() => settings().creditsRefreshMin);
   startCheckinAuto();
+  startSessionHeartbeat();
   poolsched.start(); // 号池定时同步（issue #89/#92）：hourly/daily 周期触发，全关时空转
   // 远程锚定指纹（remoteMid）的云端兜底：本机 anchor 缺锚（重装/换机）先从 WebDAV 拉回；
   // 有锚则顺手上传一份（内容 hash 记账，未变不重传）。fire-and-forget，WebDAV 未配置/网络
@@ -559,6 +605,7 @@ async function boot() {
 function stopTimers() {
   credits.stopScheduler();
   stopCheckinAuto();
+  stopSessionHeartbeat();
   poolsched.stop();
   discovery.cancelOAuth();
 }
@@ -583,6 +630,7 @@ function setRuntime(on) {
     if (!booted) return boot();
     credits.startScheduler(() => settings().creditsRefreshMin);
     startCheckinAuto();
+    startSessionHeartbeat();
     poolsched.start();
     events.emit({ type: "status" });
     return Promise.resolve();

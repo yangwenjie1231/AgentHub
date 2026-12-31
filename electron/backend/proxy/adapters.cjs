@@ -2716,6 +2716,88 @@ function makeWorkBuddy(channelId) {
       return { ok: false, message: msg || `领取失败 HTTP ${r.status}` };
     },
 
+    /** ===== 会话生命期（官方 SessionPresenceService / DeviceSyncService，5.13.2+）=====
+     * 三条：POST /v2/plugin/auth/sessions/report（登录后上报，带 device-report 四头）、
+     * POST /v2/plugin/auth/sessions/heartbeat（周期心跳，不带四头）、
+     * GET /v2/plugin/auth/sessions/status（只读吊销状态探测）。
+     * 本实现只做请求与解析，**绝不因这些接口自动刷新令牌**。 */
+    async _wbSessionRequest(method, path, account, secrets, withDeviceReport) {
+      const c = this.cfg();
+      const base = String(c.pluginBase || c.billingBase || "").replace(/\/+$/, "");
+      if (!base) return { ok: false, status: 0, message: "未配置 pluginBase" };
+      const prof = wbDeviceProfileFor(c, account);
+      const headers = {
+        "accept": "application/json, text/plain, */*",
+        "user-agent": c.authServiceUA || "axios/1.16.1",
+        "authorization": `Bearer ${secrets.token}`,
+        "x-request-id": crypto.randomBytes(16).toString("hex"),
+        "x-client-version": c.clientVersion || "",
+        "x-client-platform": prof.platform,
+        "x-client-product": c.clientProduct || (channelId === "workbuddy_ai" ? "workbuddy-ai" : "WorkBuddy"),
+      };
+      const dom = channelId === "workbuddy_ai" ? "www.workbuddy.ai" : (account.domain || "");
+      if (dom) headers["x-domain"] = dom;
+      const devToken = (account && account.deviceToken) || c.deviceToken || readDeviceTokenFile();
+      if (devToken) headers["x-device-token"] = devToken;
+      if (withDeviceReport) {
+        // 与 discovery.wbLoginDeviceHeaders 同一套派生：dataDir 种子 → UUIDv4（或 deviceProfile.deviceId 覆盖）
+        let seed = "";
+        try { seed = String(config.dataDir() || ""); } catch { seed = ""; }
+        if (!seed) seed = "agenthub-workbuddy-login";
+        const h = crypto.createHash("sha256").update(`agenthub:login-device:${seed}`).digest();
+        const b = Buffer.from(h.subarray(0, 16));
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        const hex = b.toString("hex");
+        const derived = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+        const devId = prof.deviceId || derived;
+        headers["x-device-id"] = devId;
+        headers["x-channel-device-id"] = devId;
+        headers["x-device-name"] = encodeURIComponent(String(prof.deviceName || "MacBook Pro").slice(0, 64));
+        headers["x-client-platform-version"] = prof.clientPlatformVersion;
+      }
+      const r = await httpJson(`${base}/v2/plugin/auth${path}`, { method, headers }).catch((e) => ({
+        ok: false, status: 0, data: null, message: String((e && e.message) || e),
+      }));
+      return r;
+    },
+
+    /** 登录后上报当前设备会话（空体 + device-report 四头）。仅上报，不刷新令牌、不改凭证。 */
+    async reportSession(account, secrets) {
+      const r = await this._wbSessionRequest("POST", "/sessions/report", account, secrets, true);
+      if (!r || !r.ok) return { ok: false, status: (r && r.status) || 0, message: (r && r.message) || "sessions/report 失败" };
+      return { ok: true };
+    },
+
+    /** 周期心跳（空体，不带 device-report 头）；解析 next_heartbeat_seconds 并夹到 [10,3600] 秒。 */
+    async heartbeatSession(account, secrets) {
+      const r = await this._wbSessionRequest("POST", "/sessions/heartbeat", account, secrets, false);
+      if (!r || !r.ok) return { ok: false, status: (r && r.status) || 0, message: (r && r.message) || "sessions/heartbeat 失败" };
+      const d = (r.data && (r.data.data || r.data)) || {};
+      let secs = Number(d.next_heartbeat_seconds ?? d.nextHeartbeatSeconds ?? 0) || 0;
+      if (secs <= 0) return { ok: true, nextSeconds: 0, intervalSeconds: 0 };
+      const intervalSeconds = Math.min(3600, Math.max(10, secs));
+      return { ok: true, nextSeconds: secs, intervalSeconds };
+    },
+
+    /** 只读会话吊销状态探测（GET /sessions/status）。返回 { revoked, reason, title, content, revokedAt }。 */
+    async checkSessionStatus(account, secrets) {
+      const r = await this._wbSessionRequest("GET", "/sessions/status", account, secrets, false);
+      const raw = (r && (r.data || r.body || r.text)) || null;
+      let obj = raw;
+      if (obj && typeof obj === "object" && obj.data && typeof obj.data === "object") obj = obj.data;
+      if (!obj || typeof obj !== "object") return { ok: false, status: (r && r.status) || 0, revoked: false, message: (r && r.message) || "sessions/status 失败" };
+      let revoked = obj.revoked === true;
+      const reason = String(obj.reason || "");
+      const statusText = String(obj.status || "");
+      if (/^session_revoked$/i.test(reason) || /^revoked$/i.test(statusText) || /^session_revoked$/i.test(statusText)) revoked = true;
+      return {
+        ok: true, status: (r && r.status) || 0, revoked,
+        reason, title: String(obj.title || ""), content: String(obj.content || obj.message || ""),
+        revokedAt: obj.revokedAt || obj.revoked_at || null,
+      };
+    },
+
     /** Token 刷新：X-Refresh-Token 头 + 空体 {}（该头只允许出现在此端点）。
      *  头组对齐上游 RefreshHeaders：CommonHeaders 完整形态（origin/referer/风控闸门/机器指纹）
      *  + refresh 专属头；X-Auth-Refresh-Source 走 rules 配置（实测后固化为 "workbuddy"） */

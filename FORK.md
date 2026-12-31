@@ -741,6 +741,22 @@ npm 上 `@tencent-ai/codebuddy-code` 几乎每天发版（11-25 已到 2.187.0�
 自测：`tools/proxy-wb-device-profile-selftest.cjs`（默认 Windows 画像 / 同账号稳定 / 跨账号分散 /
 macos 覆盖后三头同源 / machineId 覆盖 / 登录头接线）。
 
+### 会话上报 / 心跳 / 状态探测（2026-12-31 跟上游 session_presence.go）
+
+官方 5.13.2+ 桌面端有会话生命期：登录后 `POST /v2/plugin/auth/sessions/report`（空体 + device-report
+四头）、运行期 `POST /v2/plugin/auth/sessions/heartbeat`（空体，**不带**四头，读
+`next_heartbeat_seconds` 夹 [10,3600]）、只读 `GET /v2/plugin/auth/sessions/status`。
+
+本地落点：
+- `adapters._wbSessionRequest` / `reportSession` / `heartbeatSession` / `checkSessionStatus`
+  （UA axios/1.16.1 + X-Client-* + X-Domain + 有 X-Device-Token 才发；**绝不因这些接口刷新令牌**）
+- 登录成功后 `discovery.saveWorkBuddyAccount` 两个返回点 fire-and-forget 调 `reportSession`
+- `index.cjs`：`sessionHeartbeatTick` 每 60s 检查，仅 `status==="online"` 的 WorkBuddy 账号，
+  按服务端 `intervalSeconds`（缺失/0 → 1800s）发，失败 5 分钟后重试；`boot`/`setRuntime` 启动、
+  `stopTimers` 停止；timer 已 unref
+- 自测：`tools/proxy-wb-session-presence-selftest.cjs`（report 四头 / heartbeat 不带四头 /
+  next_heartbeat 夹逼 / status 解析 / 登录接线 / 调度挂接）
+
 ### 12153 会话吊销与短窗止损熔断门（2026-12-31 跟上游 session_dead_gate.go）
 
 12153 与普通 401 不是一回事：它是「会话/刷新令牌已被上游吊销」（ErrSessionDead）。
@@ -887,7 +903,8 @@ for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failov
          proxy-wb-credits-align proxy-checkin-auto \
          proxy-wb-restricted proxy-wb-restricted-state proxy-wb-blocked \
          proxy-wb-appeal proxy-wb-chat-e2e proxy-workbuddy-activity \
-         proxy-wb-conversation-ids proxy-wb-session-dead proxy-wb-device-profile; do
+         proxy-wb-conversation-ids proxy-wb-session-dead proxy-wb-device-profile \
+         proxy-wb-session-presence; do
   d=$(mktemp -d); s=$(mktemp -d)
   AGENTHUB_DATA_DIR="$d" AGENT_SKILLS_HOME="$s" node "tools/$t-selftest.cjs" || echo "FAILED: $t"
 done

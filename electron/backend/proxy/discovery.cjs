@@ -2410,6 +2410,7 @@ async function saveWorkBuddyAccount(channel, base, state, cred) {
       coolUntil: 0,
       coolReason: "",
     });
+    reportWorkBuddySession(channel, existing.id);
     return { id: existing.id, uid };
   }
   const id = store.addAccount({
@@ -2422,7 +2423,24 @@ async function saveWorkBuddyAccount(channel, base, state, cred) {
     expiresAt: cred.expiresAt,
     meta,
   });
+  reportWorkBuddySession(channel, id);
   return { id, uid };
+}
+
+/** 登录成功后上报当前设备会话（fire-and-forget；失败只记日志，不影响登录结果） */
+function reportWorkBuddySession(channel, id) {
+  try {
+    const ad = adapters.get(channel);
+    if (!ad || typeof ad.reportSession !== "function") return;
+    const acc = store.getAccount(id);
+    if (!acc) return;
+    const secrets = store.accountSecrets(acc);
+    Promise.resolve(ad.reportSession(acc, secrets)).then((r) => {
+      if (r && r.ok === false) {
+        try { require("./oplog.cjs").log("warn", "会话上报", `sessions/report 失败：${r.message || r.status}`); } catch { /* ignore */ }
+      }
+    }).catch(() => {});
+  } catch { /* 上报失败不影响登录 */ }
 }
 
 async function fetchWorkBuddyAccount(base, channel, state, token) {

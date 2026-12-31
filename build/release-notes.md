@@ -1,3 +1,39 @@
+# v1.99.0 更新说明
+
+**WorkBuddy 会话生命期对齐：登录后上报、周期心跳、只读会话状态探测。**
+
+依据 yreidev/workbuddy2api-panel 的 `internal/upstream/session_presence.go`（2026-12-27），
+官方 5.13.2+ 桌面端有三个会话接口：
+
+| 接口 | 做什么 | 头 |
+| --- | --- | --- |
+| `POST /v2/plugin/auth/sessions/report` | 登录后上报当前设备会话（空体） | device-report 四头 + 鉴权 / X-Client-* / X-Domain |
+| `POST /v2/plugin/auth/sessions/heartbeat` | 周期心跳（空体） | **不带** device-report 四头；读 `next_heartbeat_seconds` |
+| `GET /v2/plugin/auth/sessions/status` | 只读探测会话是否被吊销 | **不带**四头；解析 `revoked / reason / title / content / revokedAt` |
+
+## 现在本地怎么做
+
+- 登录成功后（两个保存分支）fire-and-forget 调 `reportSession`；失败只记日志，不影响登录结果
+- 网关每秒 tick 一次（每 60 秒）：仅 `status === "online"` 的 WorkBuddy 账号，按服务端返回的
+  `next_heartbeat_seconds` 间隔发心跳，**夹在 [10, 3600] 秒**；缺失时用 1800 秒；失败 5 分钟后重试；
+  `stopTimers` 时停掉（timer 已 unref，不拖住退出）
+- **这些接口绝不自动刷新令牌**（协议要求：会话接口的 401 留给你重新登录，不拿旧 refresh token 白撞）
+- 头与之前对齐的设备画像同源：`X-Client-Platform-Version`、`X-Device-Name`、`X-Device-Id` 等
+- 新增 `heartbeatSession` / `checkSessionStatus` 方法，状态探测目前是可调用的只读能力，尚未自动接到
+  12153 处理流程里（后续可接）
+
+## 仍未跟的
+
+- `>2MiB 边缘重置探针`（已读上游实现，未落）
+- 5.14.1 灰度首方后台头（`X-IDE-Version` / `X-Product-Version` 后台通道、`X-Action-Id` / `X-Session-Id`）
+- 上游 12-30 的：目录刷新遇 12153 隔离账号、模型限流按上游重置时间、实时估算积分等
+- `X-Channel-Type` 仅 npm CLI 2.192.0、桌面端不发，不跟
+
+## 验证
+
+新增 `proxy-wb-session-presence`（8 项：report/四头、heartbeat 不带四头、next_heartbeat 夹逼、
+status 吊销解析、登录与调度接线）。核心自测 39 套全绿。
+
 # v1.98.0 更新说明
 
 **WorkBuddy 设备画像现在可以自己补充/覆盖：在 `headers.json` 的 `deviceProfile` 里改平台、版本、设备名、机器码。**
