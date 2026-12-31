@@ -1316,6 +1316,40 @@ function wbBuildBaggage(convId, convReqId, clientSendTimeMs) {
 /** 5.13.x 对话思考档位判定（对齐官方 injectReasoningSummaryIfNeeded）：
  *  reasoning_effort / reasoningEffort / reasoning.effort 任一为字符串，或 thinking.type="enabled"。
  *  thinking.type="disabled" 不触发。 */
+/** 设备画像（可按渠道 config.deviceProfile 覆盖；缺省按账号 uid 稳定派生）。
+ *  对齐上游 device_profile.go 的「按账号稳定、账号间分散」思路，但简化：
+ *    - platform: "windows"（默认，Windows Electron）或 "macos"（可配）；决定
+ *      X-Client-Platform / X-Stainless-OS / X-Stainless-Arch 三者同源（不再固定 Windows/x64）；
+ *    - platformVersion: X-Client-Platform-Version 的版本段（windows→"11"、macos→"15.6"）；
+ *    - deviceName: 登录设备名原文（缺省 Windows: DESKTOP-XXXXXXX 按 uid 稳定派生；
+ *      macos: "MacBook Pro"）；   - machineId: 可选的 X-Machine-ID 覆盖（空＝按 uid 派生）。
+ *  用户可在 rules 目录 headers.json 的 <channel>.deviceProfile 里覆盖这几项。 */
+function wbDeviceProfileFor(c, account) {
+  const p = c && c.deviceProfile && typeof c.deviceProfile === "object" ? c.deviceProfile : {};
+  const uid = String((account && (account.uid || account.id)) || "");
+  const sum = crypto.createHash("sha256").update("agenthub:device-profile:" + (uid || "anon-x")).digest("hex");
+  const rawPlatform = String(p.platform || (c && c.clientPlatform) || "windows").toLowerCase();
+  const platform = (rawPlatform === "macos" || rawPlatform === "mac" || rawPlatform === "darwin") ? "macos" : "windows";
+  let platformVersion = String(p.platformVersion || "").trim();
+  if (!platformVersion) platformVersion = platform === "macos" ? "15.6" : "11";
+  let deviceName = String(p.deviceName || "").trim();
+  if (!deviceName) {
+    deviceName = platform === "macos"
+      ? "MacBook Pro"
+      : "DESKTOP-" + sum.slice(0, 7).toUpperCase().replace(/[^A-Z0-9]/g, "X");
+  }
+  return {
+    platform,
+    platformVersion,
+    clientPlatformVersion: `${platform}/${platformVersion}`,
+    os: platform === "macos" ? "MacOS" : "Windows",
+    arch: platform === "macos" ? "arm64" : "x64",
+  deviceName,
+    machineId: String(p.machineId || "").trim(),
+    deviceId: String(p.deviceId || "").trim(),
+  };
+}
+
 function wbHasReasoningEffort(obj) {
   if (!obj || typeof obj !== "object") return false;
   if (typeof obj.reasoning_effort === "string") return true;
@@ -1561,6 +1595,7 @@ function makeWorkBuddy(channelId) {
         payload.token_source = "bearer";
         xUserinfo = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
       }
+      const prof = wbDeviceProfileFor(c, account);
       const h = {
         "content-type": "application/json",
         "accept": "application/json, text/event-stream",
@@ -1604,7 +1639,7 @@ function makeWorkBuddy(channelId) {
         //                           旧实现发 "workbuddy"（小写无后缀）是错的。
         //   · X-Agent-Runtime   = local-agent（桌面端给本机会话设的值）
         "x-client-version": c.clientVersion || "5.11.7",
-        "x-client-platform": c.clientPlatform || "windows",
+        "x-client-platform": prof.platform,
         "x-client-product": c.clientProduct || (channelId === "workbuddy_ai" ? "workbuddy-ai" : "WorkBuddy"),
         "x-product-version": c.clientVersion || "5.11.7",
         "x-agent-runtime": "local-agent",
@@ -1624,9 +1659,9 @@ function makeWorkBuddy(channelId) {
         // OpenAI SDK 的标准头族：官方桌面端每条请求都带（抓包实证），Buddy2api 也带。
         // 缺这一族会被判「不像官方客户端」——它标记的是「请求由 Node 的官方 OpenAI SDK 发出」。
         // 版本：5.13.1 / 5.12.4 起官方由 6.25.0 升到 7.39.0（两域同版，2026-12-14 实包核对）
-        "x-stainless-arch": "x64",
+        "x-stainless-arch": prof.arch,
         "x-stainless-lang": "js",
-        "x-stainless-os": "Windows",
+        "x-stainless-os": prof.os,
         "x-stainless-package-version": c.stainlessPackageVersion || "7.39.0",
         "x-stainless-retry-count": "0",
         "x-stainless-runtime": "node",
@@ -1638,7 +1673,7 @@ function makeWorkBuddy(channelId) {
         h["x-user-id"] = account.uid;
         // 每账号一台固定虚拟设备：跨重启稳定、账号间互异（防设备指纹缺失/漂移关联风控）
         const stable = (purpose) => crypto.createHash("sha256").update(`agenthub:${purpose}:${account.uid}`).digest("hex").slice(0, 36);
-        h["x-machine-id"] = stable("machine");
+        h["x-machine-id"] = prof.machineId || stable("machine");
         h["x-session-id"] = stable("session");
       } else {
         h["x-no-user-id"] = "1";
@@ -1696,7 +1731,7 @@ function makeWorkBuddy(channelId) {
       if (domain) h["x-domain"] = domain;
       // 5.11.3+ 客户端身份（桌面端 proxy-env2.js 对第一方来源统一注入）
       h["x-client-version"] = c.clientVersion || "";
-      h["x-client-platform"] = c.clientPlatform || "windows";
+      h["x-client-platform"] = wbDeviceProfileFor(c, account).platform;
       h["x-client-product"] = c.clientProduct || (isGlobal ? "workbuddy-ai" : "WorkBuddy");
       if (o.withLanguage) {
         // 官方 resolveAcceptLanguage：界面中文发 zh、英文发 en；都不是时国际版 en、国内版 zh
@@ -6272,6 +6307,8 @@ function consistencyReport() {
 }
 
 module.exports = { get, ADAPTERS, channelModelIds, reverseAliasEntry, resolveModelTarget, mergedModels, listableModels, modelOwners, channelOn, httpJson, refreshTokenLocked, setPendingCaptcha, getPendingCaptcha,
+  // 设备画像派生（供 discovery 的登录设备头共用同一套取值；用户可在 headers.json 覆盖）
+  wbDeviceProfileFor,
   // 自定义提供商：动态实例化的通用 OpenAI 兼容适配器（provider.cjs 的探测与自测直用这一支）
   makeOpenaiCompat, compatUrl, statusFromCompatError, compatModelEntries,
   // 适配器契约（启动期校验 + 自测复验用）

@@ -293,6 +293,13 @@ const DEFAULTS = {
       // X-Feature-Module：5.13.2 / 5.13.4 的本地任务主对话固定发 local-task（两域），
       // 联网搜索不发；仅独立 CLI 模式才是 cli_local。旧版按静态默认发空值。
       featureModule: "local-task",
+      // ===== 设备画像（用户可自行覆盖）=====
+      // platform: "windows"（默认）或 "macos"；决定 X-Client-Platform / X-Stainless-OS|Arch 同源。
+      // platformVersion: X-Client-Platform-Version 的版本段（windows 缺省 11、macos 缺省 15.6）。
+      // deviceName: 登录设备名（缺省 windows 按 uid 派生的 DESKTOP-XXXXXXX / macos 的 MacBook Pro）。
+      // machineId / deviceId: 覆盖按 uid 派生的 X-Machine-ID / 登录 X-Device-Id（空 = 自动派生）。
+      // 在 rules 目录的 headers.json 里改这一段即可，不必改代码。
+      deviceProfile: { platform: "", platformVersion: "", deviceName: "", machineId: "", deviceId: "" },
       modelsUrl: "https://copilot.tencent.com/console/enterprises/personal/models",
       // v3 客户端权威目录（主路，含倍率/能力/上下文元数据）：必须用三段式 CLI UA，否则 400 code 12403
       modelsV3Url: "https://copilot.tencent.com/v3/config",
@@ -347,6 +354,8 @@ const DEFAULTS = {
       // X-Feature-Module：5.13.2 / 5.13.4 的本地任务主对话固定发 local-task（两域），
       // 联网搜索不发；仅独立 CLI 模式才是 cli_local。旧版按静态默认发空值。
       featureModule: "local-task",
+      // 设备画像（与国内版同结构；platform 空 = 默认 windows）
+      deviceProfile: { platform: "", platformVersion: "", deviceName: "", machineId: "", deviceId: "" },
       modelsUrl: "https://www.workbuddy.ai/console/enterprises/personal/models",
       modelsV3Url: "https://www.workbuddy.ai/v3/config",
       catalogUA: "WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0",

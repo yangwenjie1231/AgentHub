@@ -2275,12 +2275,18 @@ function wbLoginDeviceHeaders(channel) {
   b[6] = (b[6] & 0x0f) | 0x40; // version 4
   b[8] = (b[8] & 0x3f) | 0x80; // variant
   const hex = b.toString("hex");
-  const devId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const derivedId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  // 设备画像（可在 headers.json 的 <channel>.deviceProfile 覆盖；缺省按种子稳定派生）
+  const c = rules.get("headers.json")[channel] || {};
+  const profile = adapters.wbDeviceProfileFor(c, { uid: seed });
+  const devId = profile.deviceId || derivedId;
   return {
     "x-device-id": devId,
     "x-channel-device-id": devId,
     // 官方 encodeDeviceNameHeader：截断 64 字符后 URL 编码
-    "x-device-name": encodeURIComponent(String("MacBook Pro").slice(0, 64)),
+    "x-device-name": encodeURIComponent(String(profile.deviceName || "MacBook Pro").slice(0, 64)),
+    // 设备画像平台版本（如 windows/11、macos/15.6）：5.14.1 起登录/设备上报带，devicereport 头族之一
+    "x-client-platform-version": profile.clientPlatformVersion,
   };
 }
 

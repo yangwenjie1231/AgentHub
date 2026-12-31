@@ -1,3 +1,47 @@
+# v1.98.0 更新说明
+
+**WorkBuddy 设备画像现在可以自己补充/覆盖：在 `headers.json` 的 `deviceProfile` 里改平台、版本、设备名、机器码。**
+
+对齐 yreidev/workbuddy2api-panel 的 `internal/upstream/device_profile.go`（按账号稳定、账号间分散、
+平台同源）思路，但做成用户可覆盖的渠道配置。
+
+## 能改什么（两域 `workbuddy` / `workbuddy_ai` 各一份）
+
+打开 `%APPDATA%\AgentHub\proxy\rules\headers.json`（纯 Node 模式在
+`AGENTHUB_DATA_DIR/proxy/rules/headers.json`），找到对应渠道下的：
+
+```json
+"deviceProfile": { "platform": "", "platformVersion": "", "deviceName": "", "machineId": "", "deviceId": "" }
+```
+
+| 字段 | 作用 | 留空默认 |
+| --- | --- | --- |
+| `platform` | `windows` 或 `macos` | 取 `clientPlatform`（默认 windows） |
+| `platformVersion` | `X-Client-Platform-Version` 的版本段 | windows `11` / macos `15.6` |
+| `deviceName` | 登录设备名 `X-Device-Name` 原文 | windows 按 uid 派生 `DESKTOP-XXXXXXX`；macos `MacBook Pro` |
+| `machineId` | 覆盖 `X-Machine-ID` | 按 uid 稳定派生（每账号一台虚拟设备） |
+| `deviceId` | 覆盖登录 `X-Device-Id` / `X-Channel-Device-Id` | 按本机 data 目录稳定派生 UUID v4 |
+
+改了 `platform` 后三个头自动同源：`X-Client-Platform`、`X-Stainless-OS`（Windows/MacOS）、
+`X-Stainless-Arch`（x64/arm64）。登录 `/auth/state` 的 `X-Device-Name` 也取同一份画像，并新带
+`X-Client-Platform-Version`（如 `windows/11`）。
+
+* 该对象**不在**强制同步清单里，代码升级不会覆盖你的设置；
+* 规则文件有 watcher，保存后自动热重载（无需重启）；
+* 只改 `platform` 不改 `platformVersion` 时，版本段会按平台默认走。
+
+## 默认行为
+
+- 不配置时就是原来的 Windows 画像（`x-stainless-arch=x64`、`x-stainless-os=Windows`）
+- 设备名改为按 uid 稳定派生的 `DESKTOP-XXXXXXX`（之前是固定的 MacBook Pro，与 Windows 画像矛盾）；
+  想要原来的 `MacBook Pro` 就把 `platform` 设成 `macos` 或直接填 `deviceName`
+- `machineId` / `deviceId` 空 = 沿用原派生方式（不变）
+
+## 验证
+
+新增 `proxy-wb-device-profile`（8 项：默认 Windows 画像 / 同账号稳定与跨账号分散 /
+macos 覆盖后三头同源 / machineId 覆盖 / 登录头接线 / 配置恢复）。
+
 # v1.97.0 更新说明
 
 **WorkBuddy 12153（会话/刷新令牌被上游吊销）单独处理，并加短窗多号止损熔断门，防止连串掉号。**

@@ -714,6 +714,33 @@ npm 上 `@tencent-ai/codebuddy-code` 几乎每天发版（11-25 已到 2.187.0�
 ⚠ gzip 会让本地假上游测试失效：任何 mock WorkBuddy `chat` 的自测必须在读 body 前按
 `content-encoding: gzip` 解压（`proxy-wb-chat-e2e` / `proxy-wb-blocked` 已改）。
 
+### 设备画像（可按渠道自定义，2026-12-31）
+
+对齐上游 `device_profile.go` 的思路（按账号稳定、账号间分散、平台同源），本 fork 落成可覆盖配置。
+打开 `%APPDATA%\AgentHub\proxy\rules\headers.json`（纯 Node 模式在 `AGENTHUB_DATA_DIR/proxy/rules/headers.json`），
+找到 `workbuddy` 或 `workbuddy_ai` 下的 `deviceProfile`：
+
+```json
+"deviceProfile": { "platform": "windows", "platformVersion": "11", "deviceName": "",
+                   "machineId": "", "deviceId": "" }
+```
+
+| 字段 | 含义 | 留空时 |
+| --- | --- | --- |
+| `platform` | `windows` 或 `macos` | 取 `clientPlatform`（默认 windows） |
+| `platformVersion` | X-Client-Platform-Version 的版本段 | windows→`11`、macos→`15.6` |
+| `deviceName` | 登录设备名（X-Device-Name 原文） | windows 按 uid 派生 `DESKTOP-XXXXXXX`；macos `MacBook Pro` |
+| `machineId` | 覆盖 `X-Machine-ID` | 按 uid 派生（每账号稳定） |
+| `deviceId` | 覆盖登录 `X-Device-Id`/`X-Channel-Device-Id` | 按本机 data 目录稳定派生 UUID v4 |
+
+`platform` 决定三个头同源：`X-Client-Platform`、`X-Stainless-OS`（Windows/MacOS）、
+`X-Stainless-Arch`（x64/arm64）；登录 `/auth/state` 的 `X-Device-Name` 也取这里的 `deviceName`，
+并带上 `X-Client-Platform-Version`。该对象**不在** `FORCE_IDENTITY_FIELDS` 里（升级不会覆盖用户的设置）；
+保存后规则文件有 watcher 热重载。注意只改了 platform 但没配套改 version 的话，默认值会随平台走。
+
+自测：`tools/proxy-wb-device-profile-selftest.cjs`（默认 Windows 画像 / 同账号稳定 / 跨账号分散 /
+macos 覆盖后三头同源 / machineId 覆盖 / 登录头接线）。
+
 ### 12153 会话吊销与短窗止损熔断门（2026-12-31 跟上游 session_dead_gate.go）
 
 12153 与普通 401 不是一回事：它是「会话/刷新令牌已被上游吊销」（ErrSessionDead）。
@@ -860,7 +887,7 @@ for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failov
          proxy-wb-credits-align proxy-checkin-auto \
          proxy-wb-restricted proxy-wb-restricted-state proxy-wb-blocked \
          proxy-wb-appeal proxy-wb-chat-e2e proxy-workbuddy-activity \
-         proxy-wb-conversation-ids proxy-wb-session-dead; do
+         proxy-wb-conversation-ids proxy-wb-session-dead proxy-wb-device-profile; do
   d=$(mktemp -d); s=$(mktemp -d)
   AGENTHUB_DATA_DIR="$d" AGENT_SKILLS_HOME="$s" node "tools/$t-selftest.cjs" || echo "FAILED: $t"
 done
