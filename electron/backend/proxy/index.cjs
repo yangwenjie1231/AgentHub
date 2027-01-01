@@ -1523,10 +1523,27 @@ function register(ipcMain) {
     // 目录接口是否需要登录态：未显式声明 modelsNeedAuth 的渠道一律按「需要」处理（行为与既有一致）；
     // Cline 的 recommended-models 实测无需鉴权（modelsNeedAuth:false），可在无账号时先同步目录
     const needAuth = adapter.modelsNeedAuth !== false;
-    const acc = needAuth ? pool.poolAccounts(ch).find((a) => a.status === "online" && a.hasToken) : null;
-    if (needAuth && !acc) return fail(`${store.channelDisplay(ch)}号池无可用账号，无法拉取模型目录`);
-    const secrets = acc ? store.accountSecrets(store.getAccount(acc.id)) : null;
-    const r = await adapter.fetchModels(acc, secrets);
+    let acc = null;
+    let secrets = null;
+    let r = null;
+    if (needAuth) {
+      const cands = pool.poolAccounts(ch).filter((a) => a.status === "online" && a.hasToken);
+      if (!cands.length) return fail(`${store.channelDisplay(ch)}号池无可用账号，无法拉取模型目录`);
+      // 轮换候选账号（最多 5 个）：单个账号 12153 会话失效时立即隔离（relogin）并换下一个，
+      // 避免同一张已吊销的刷新令牌被反复拿来拉目录、卡住整个域
+      for (const cand of cands.slice(0, 5)) {
+        acc = cand;
+        secrets = store.accountSecrets(store.getAccount(cand.id));
+        r = await adapter.fetchModels(cand, secrets);
+        if (r && r.ok && Array.isArray(r.models) && r.models.length) break;
+        if (r && r.sessionDead) {
+          pool.coolAccount(cand.id, "relogin", "模型目录刷新：上游 12153 会话失效，请重新登录");
+          oplog.log("warn", "模型目录", `${store.channelDisplay(ch)} 账号 ${cand.uid || cand.id} 返回 12153，已隔离并轮换下一个账号`, { channel: ch });
+        }
+      }
+    } else {
+      r = await adapter.fetchModels(null, null);
+    }
     if (!r || !r.ok || !Array.isArray(r.models) || !r.models.length) {
       oplog.log("error", "模型目录", `${store.channelDisplay(ch)} 模型目录拉取失败：${(r && r.message) || "返回为空"}`, { channel: ch });
       return fail((r && r.message) || "目录拉取失败");

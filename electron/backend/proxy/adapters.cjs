@@ -1585,7 +1585,10 @@ function makeWorkBuddy(channelId) {
       if (v3.ok && v3.data) ingest(v3.data, true); // 主路权威覆盖
       const models = [...merged.values()];
       if (!models.length) {
-        return { ok: false, message: `目录拉取失败（v3 HTTP ${v3.status || 0} / console HTTP ${alt.status || 0}）` };
+        // 12153（会话/RT 已吊销）信号要透出去：目录同步据此隔离账号并轮换，而不是每分钟拿旧 RT 白撞
+        const bits = [v3, alt].map((r) => `${(r && r.text) || ""} ${(r && r.data) ? JSON.stringify(r.data) : ""}`).join(" ");
+        const sessionDead = /\b12153\b/.test(bits) || /Offline user session not found/i.test(bits);
+        return { ok: false, sessionDead, status: (v3 && v3.status) || 0, message: `目录拉取失败（v3 HTTP ${v3.status || 0} / console HTTP ${alt.status || 0}）` };
       }
       return { ok: true, models };
     },

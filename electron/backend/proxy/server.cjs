@@ -889,9 +889,14 @@ function applyCool(accId, model, cls, message, raw) {
       // 确定性拒绝，冷却账号会把"换一个模型就能用"的账号无意义地静默跳过——
       // 零动作、如实透传（classifyError 已置 switchable:false，链在此终止不再换号）
       return;
-    case "model_rate":
-      pool.coolAccountModel(accId, model, cls.resetMs || Date.now() + 600000, message); // 6004：对齐墙钟优先，缺省 10min
+    case "model_rate": {
+      // 6004 等带上游重置墙钟的模型级限流：直接采用上游重置时刻（不再被软冷却上限截断提前放行、
+      // 回头再撞限流）；但对 >7 天的极端异常重置时间保留兜底护栏，退回缺省 10min。
+      const MAX_MODEL_RESET_MS = 7 * 24 * 3600 * 1000;
+      const reset = cls.resetMs && cls.resetMs > Date.now() && cls.resetMs <= Date.now() + MAX_MODEL_RESET_MS ? cls.resetMs : 0;
+      pool.coolAccountModel(accId, model, reset || Date.now() + 600000, message);
       return;
+    }
     case "model_blocked":
       pool.coolAccountModel(accId, model, 6 * 3600000, message, { backoff: true, baseMs: 6 * 3600000, capMs: 24 * 3600000 }); // 11102：6h 起指数封顶 24h
       return;
@@ -2190,6 +2195,8 @@ function status() {
 }
 
 module.exports = { start, stop, stopAsync, drainAndStop, status, channelHealthSnapshot, classifyUpstream,
+  // 冷却落点（自测断言：模型级限流采用上游重置时间 / >7 天异常值护栏）
+  applyCool,
   // 成本感知路由纯函数（tools/proxy-cost-route-selftest.cjs / proxy-empty-pool-route-selftest.cjs 行为断言用）
   channelScore, costFirstScore, tierGroups, cmpByOrder, routeOrderOf, pickByOrder, routeUsable,
   // 别名优先级链与显式渠道优先级（tools/proxy-alias-priority-selftest.cjs 行为断言用）

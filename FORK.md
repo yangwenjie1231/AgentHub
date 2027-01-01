@@ -741,6 +741,20 @@ npm 上 `@tencent-ai/codebuddy-code` 几乎每天发版（11-25 已到 2.187.0�
 自测：`tools/proxy-wb-device-profile-selftest.cjs`（默认 Windows 画像 / 同账号稳定 / 跨账号分散 /
 macos 覆盖后三头同源 / machineId 覆盖 / 登录头接线）。
 
+### 模型限流重置时间 & 目录刷新遇 12153 隔离（2027-01-01 跟上游 617cc24a / 043d8aa7）
+
+**模型级限流（6004 等）**：`applyCool` 的 `model_rate` 分支直接采用上游明示的重置墙钟（`cls.resetMs`），
+不再被软冷却上限截断提前放行；但对 **> 7 天**的极端异常重置值不采信，退回缺省 10 分钟兜底。
+（`applyCool` 已导出供自测使用。）
+
+**目录刷新遇 12153**：`makeWorkBuddy.fetchModels` 失败时把 12153 / `Offline user session not found` 的
+`sessionDead:true` 信号透出；`index.cjs` 的 `proxy_models_sync` 改为最多轮换 5 个 online 账号，
+遇 `sessionDead` 立即 `pool.coolAccount(cand.id, "relogin", …)` 隔离该账号并换下一个，
+不再拿已吊销的刷新令牌反复拉目录。正常目录结果不误判 sessionDead。
+
+自测：`tools/proxy-wb-catalog-12153-reset-selftest.cjs`（2h 重置按墙钟 / >7 天兜底 10min /
+无时间缺省 10min / fetchModels 两路 401+12153 透出 sessionDead / 正常目录 ok / 轮换接线）。
+
 ### >2MiB 边缘重置与只读账单探针（2026-12-31 跟上游 large_payload_reset.go）
 
 国内/国际边缘网关对**失效 token 的大请求**最多排空 2 MiB 就 TCP RST，表现为「无响应重置」而不是 401，
@@ -923,7 +937,8 @@ for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failov
          proxy-wb-restricted proxy-wb-restricted-state proxy-wb-blocked \
          proxy-wb-appeal proxy-wb-chat-e2e proxy-workbuddy-activity \
          proxy-wb-conversation-ids proxy-wb-session-dead proxy-wb-device-profile \
-         proxy-wb-session-presence proxy-wb-large-payload-reset; do
+         proxy-wb-session-presence proxy-wb-large-payload-reset \
+         proxy-wb-catalog-12153-reset; do
   d=$(mktemp -d); s=$(mktemp -d)
   AGENTHUB_DATA_DIR="$d" AGENT_SKILLS_HOME="$s" node "tools/$t-selftest.cjs" || echo "FAILED: $t"
 done

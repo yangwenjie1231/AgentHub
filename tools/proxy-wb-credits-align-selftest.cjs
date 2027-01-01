@@ -227,7 +227,9 @@ async function main() {
   console.log("");
   console.log(fail ? `RESULT: ${fail} failed` : "积分与签到官方对齐自测全过");
   if (fail) console.log(failures.join("\n"));
-  process.exit(fail ? 1 : 0);
+  // 直接 process.exit 在部分 Windows/Node 上会在有仍在收尾的 libuv async 句柄时触发断言；
+  // 等一轮事件循环再退，避免「断言全过但退出码崩溃」的假失败。
+  setTimeout(() => process.exit(fail ? 1 : 0), 150);
 }
 
 main().catch((e) => {
