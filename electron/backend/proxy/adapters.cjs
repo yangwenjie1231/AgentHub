@@ -114,6 +114,10 @@ async function fetchStream(url, opts) {
         // 首字节超时是"这次请求太大 / 上游这一刻慢"，不是账号故障：分类器据此**不计入熔断**、
         // 也不落账号冷却，否则一次慢请求就能把整条渠道冻结半小时（实测事故根因）
         firstByteTimeout: timedOut,
+        // 原始错误：>2MiB 边缘重置判定要看底层的 ECONNRESET/EPIPE/EOF 等错误码
+        cause: e,
+        netCode: String((e && e.cause && e.cause.code) || (e && e.code) || ""),
+        netproxy: e && e.netproxy,
       }
     );
   }
@@ -135,7 +139,7 @@ async function fetchStream(url, opts) {
  *  超时值可经 proxy.httpJsonTimeoutMs 配置（0/缺省回退 60s 内置默认） */
 async function httpJson(url, opts) {
   const ctrl = new AbortController();
-  const budget = timeoutMs("httpJsonTimeoutMs", 60000);
+  const budget = Number(opts && opts.timeoutMs) > 0 ? Math.min(Number(opts.timeoutMs), timeoutMs("httpJsonTimeoutMs", 60000)) : timeoutMs("httpJsonTimeoutMs", 60000);
   const timer = setTimeout(() => ctrl.abort(), budget);
   try {
     // 同 fetchStream：header 值统一转 ByteString（仅非 Latin-1 项变化）
@@ -1372,6 +1376,20 @@ function wbGzipRejected(e) {
   return false;
 }
 
+/** >2MiB 边缘重置判定（上游 large_payload_reset.go）：
+ *  线上传输体严格 > 2 MiB、首字节前传输失败、底层为连接重置/管道破裂/对端意外关闭。
+ *  代理出口错误、超时与取消不算。wireBytes 在开启 gzip 时是压缩后大小。 */
+const WB_EDGE_RESET_BYTES = 2 * 1024 * 1024;
+function wbIsLargeBodyEdgeReset(e, wireBytes) {
+  if (!e || !e.network || e.firstByteTimeout) return false;
+  if (!(Number(wireBytes) > WB_EDGE_RESET_BYTES)) return false;
+  if (e.netproxy) return false;
+  const cause = e.cause || {};
+  const parts = [e.message, e.netCode, cause.code, cause.message, cause.cause && (cause.cause.code + " " + (cause.cause.message || ""))];
+  const text = parts.filter(Boolean).join(" ");
+  return /ECONNRESET|EPIPE|ECONNABORTED|socket hang up|other side closed|UND_ERR_SOCKET|unexpected end|EOF|broken pipe|connection reset|network socket disconnected|UND_ERR_CLOSED/i.test(text);
+}
+
 /** contextWindowId：按账号+会话稳定派生的 UUIDv7（官方 harnessMetadata.contextWindowId）。
  *  与上游实现同构：时间前缀取进程启动毫秒，后 10 字节为 sha256("wb2a:ctxwin:"+uid+"\0"+conv) 前 10 字节。 */
 const WB_CTXWIN_START_MS = Date.now();
@@ -2035,6 +2053,7 @@ function makeWorkBuddy(channelId) {
         let usingGzip = gzPayload;
         for (let attempt = 0; attempt < 2 && !resp; attempt++) {
           const hh = usingGzip ? { ...headers, "content-encoding": "gzip" } : headers;
+          const sentBytes = usingGzip ? wire.length : Buffer.byteLength(payload, "utf8");
           try {
             const r = await fetchStream(url, { method: "POST", headers: hh, body: usingGzip ? wire : payload, firstByteMs: firstByteBudgetMs(payload) });
             resp = r.resp;
@@ -2044,6 +2063,26 @@ function makeWorkBuddy(channelId) {
             lastErr = e;
             // gzip 被上游拒绝 → 回退明文重试一次（同一个 URL）
             if (usingGzip && wbGzipRejected(e)) { usingGzip = false; continue; }
+            // >2MiB 边缘重置（上游 large_payload_reset.go）：国内/国际边缘网关对失效 token 的
+            // 大请求最多排空 2 MiB 就直接 TCP RST，表现为「无响应重置」而不是 401，导致既有
+            // 401 刷新/换号/12153 全失效。识别后发一次 5s 只读账单探针：探针 401 → 升格成标准
+            // 上游 401 交回 attemptChat 的刷新与换号流程；非 401 → 保留原错误（分类为 slow，
+            // 不罚号、不计渠道熔断）。线上字节 = gzip 后的 wire（未开压缩时为明文长度）。
+            if (wbIsLargeBodyEdgeReset(e, sentBytes)) {
+              let probe = null;
+              try { probe = await this.probeEdgeAuthRefusal(account, secrets); } catch { probe = null; }
+              if (probe && probe.status === 401) {
+                throw Object.assign(new Error(`上游 HTTP 401（>2MiB 请求在首字节前被边缘重置，只读账单探针确认鉴权被拒）`), { status: 401, body: probe.text || "" });
+              }
+              e.largePayloadReset = true;
+              e.edgeProbeStatus = (probe && probe.status) || 0;
+              e.wireBytes = sentBytes;
+              try {
+                require("./oplog.cjs").log("warn", "上游网络",
+                  `>2MiB 请求在首字节前被边缘重置（线上 ${Math.round((sentBytes / 1048576) * 10) / 10} MiB），只读账单探针状态 ${e.edgeProbeStatus}（非 401：不罚号、不计渠道熔断）`);
+              } catch { /* 日志失败不影响 */ }
+              throw e;
+            }
             // 仅 404/405（路径不存在）换下一候选，其余错误直接上抛分类
             if (e && (e.status === 404 || e.status === 405)) break;
             throw e;
@@ -2796,6 +2835,22 @@ function makeWorkBuddy(channelId) {
         reason, title: String(obj.title || ""), content: String(obj.content || obj.message || ""),
         revokedAt: obj.revokedAt || obj.revoked_at || null,
       };
+    },
+
+    /** >2MiB 边缘重置时的只读鉴权探针：POST billingBase + /billing/meter/get-user-resource-summary
+     *  （空 JSON 体、5s 超时）。仅用于确认「边缘 401」；绝不刷新令牌、不改凭证。
+     *  返回 { status, ok, text } 或 null。 */
+    async probeEdgeAuthRefusal(account, secrets) {
+      const c = this.cfg();
+      const base = String(c.billingBase || "").replace(/\/+$/, "");
+      if (!base || !secrets || !secrets.token) return null;
+      try {
+        const headers = this.authServiceHeaders(account, secrets, { withLanguage: true });
+        const r = await httpJson(`${base}/billing/meter/get-user-resource-summary`, {
+          method: "POST", headers, body: "{}", timeoutMs: 5000,
+        });
+        return { status: Number(r.status) || 0, ok: !!r.ok, text: String(r.text || "").slice(0, 500) };
+      } catch { return null; }
     },
 
     /** Token 刷新：X-Refresh-Token 头 + 空体 {}（该头只允许出现在此端点）。

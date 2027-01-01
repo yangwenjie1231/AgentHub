@@ -741,6 +741,25 @@ npm 上 `@tencent-ai/codebuddy-code` 几乎每天发版（11-25 已到 2.187.0�
 自测：`tools/proxy-wb-device-profile-selftest.cjs`（默认 Windows 画像 / 同账号稳定 / 跨账号分散 /
 macos 覆盖后三头同源 / machineId 覆盖 / 登录头接线）。
 
+### >2MiB 边缘重置与只读账单探针（2026-12-31 跟上游 large_payload_reset.go）
+
+国内/国际边缘网关对**失效 token 的大请求**最多排空 2 MiB 就 TCP RST，表现为「无响应重置」而不是 401，
+既有 401 刷新 / 换号 / 12153 逻辑都触发不了。上游做法（commit 0fe04276）：
+
+- 判据：线上传输体（**gzip 后**，未开压缩时明文）**严格 > 2 MiB**；首字节前传输失败；
+  底层 ECONNRESET / EPIPE / ECONNABORTED / EOF / socket hang up 等（`fetchStream` 现在把
+  原始 error 存在 `e.cause`、错误码 `e.netCode`）
+- 识别后发一次 **5s 超时的只读账单探针** `POST billingBase + /billing/meter/get-user-resource-summary`（空 JSON 体、
+  同账号 Bearer/头），**不刷新令牌**
+- 探针 **401** → 升格成标准上游 401（错误文案注明「>2MiB 请求在首字节前被边缘重置，只读探针确认」），
+  交回 `attemptChat` 的 401 刷新 → 换号 → 12153 流程
+- 探针非 401 / 网络失败 → 保留原错误并标 `e.largePayloadReset`；`classifyUpstream` 归为 **`slow`**
+  （零冷却、不计渠道熔断），外层可换号/换渠道
+- 落点：`adapters.cjs` 的 `wbIsLargeBodyEdgeReset` / `probeEdgeAuthRefusal` / `chat()` catch；
+  `server.cjs` classifyUpstream；`httpJson` 支持 `opts.timeoutMs`（探针 5s）
+- 自测：`tools/proxy-wb-large-payload-reset-selftest.cjs`（真 TCP RST 假上游：探测 401 升格 / 非 401 → slow /
+  小请求不探针 / 正常 200 不误判）
+
 ### 会话上报 / 心跳 / 状态探测（2026-12-31 跟上游 session_presence.go）
 
 官方 5.13.2+ 桌面端有会话生命期：登录后 `POST /v2/plugin/auth/sessions/report`（空体 + device-report
@@ -904,7 +923,7 @@ for t in proxy-crypto-envelope proxy-adapter-contract proxy-key-lww proxy-failov
          proxy-wb-restricted proxy-wb-restricted-state proxy-wb-blocked \
          proxy-wb-appeal proxy-wb-chat-e2e proxy-workbuddy-activity \
          proxy-wb-conversation-ids proxy-wb-session-dead proxy-wb-device-profile \
-         proxy-wb-session-presence; do
+         proxy-wb-session-presence proxy-wb-large-payload-reset; do
   d=$(mktemp -d); s=$(mktemp -d)
   AGENTHUB_DATA_DIR="$d" AGENT_SKILLS_HOME="$s" node "tools/$t-selftest.cjs" || echo "FAILED: $t"
 done

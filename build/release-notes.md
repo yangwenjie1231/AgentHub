@@ -1,3 +1,41 @@
+# v1.100.0 更新说明
+
+**WorkBuddy >2MiB 大请求被边缘重置时，用只读账单探针把「假网络错误」还原成真正的 401。**
+
+依据 yreidev/workbuddy2api-panel 的 `internal/upstream/large_payload_reset.go`（2026-12-29，commit 0fe04276）。
+
+## 问题
+
+国内 / 国际边缘网关对**失效 token 的大请求**最多排空 2 MiB 就直接 TCP RST（无响应重置），
+而不是回 401。于是：
+- 原本能靠 401 触发的**刷新 / 换号 / 12153 判废**流程全部没机会跑；
+- 网络错误被误当账号或渠道故障（可能被记成 5xx 熔断）。
+
+## 现在怎么做
+
+- **判据**：线上传输体（**gzip 后**的大小；没开压缩时用明文长度）**严格 > 2 MiB**、首字节前传输失败、
+  底层是 ECONNRESET / EPIPE / ECONNABORTED / EOF / socket hang up 等；代理出口错误和超时不算
+  （`fetchStream` 现在把原始 error 存到 `e.cause`，错误码 `e.netCode`）
+- 识别后发**一次 5 秒超时的只读账单探针**
+  `POST billingBase + /billing/meter/get-user-resource-summary`（空 JSON 体、同账号 Bearer 与头），
+  **不刷新令牌**
+- 探针 **401** → 升格为标准上游 401（错误写明「>2MiB 请求被边缘重置，只读账单探针确认」），
+  交回已有的 401 刷新 → 换号 → 12153 流程
+- 探针**非 401 / 网络失败** → 保留原错误并标 `largePayloadReset`，分类为 `slow`
+  （**零冷却、不计渠道熔断**），外层照常换号/换渠道
+- `httpJson` 支持调用方传 `opts.timeoutMs`（探针用 5s）
+
+## 验证
+
+新增 `proxy-wb-large-payload-reset`（真 TCP RST 假上游 4 项：探针 401 升格；探针 200 → slow；
+小请求不探针；正常 200 不误判）。核心自测 40 套全绿。
+
+## 还没跟的
+
+- 5.14.1 灰度首方后台头（`X-IDE-Version`/`X-Product-Version` 后台通道、`X-Action-Id`/`X-Session-Id`）
+- 上游 12-30 的：目录刷新遇 12153 隔离账号、模型限流按上游重置时间冷却、实时估算积分
+- `X-Channel-Type` 仍不跟（仅 npm CLI 2.192.0，桌面端不发）
+
 # v1.99.0 更新说明
 
 **WorkBuddy 会话生命期对齐：登录后上报、周期心跳、只读会话状态探测。**

@@ -678,6 +678,9 @@ function classifyUpstream(e, planLimit, channel, model, settings) {
   // 罚号只会把整池逐个冻掉（实测：连续 3 次 idle 即触发 5xx 熔断 30 分钟）。
   // 归 slow：换号重试、不冷却、不进熔断；文案已由 pumpSse 给出「流中读超时（Ns）」，无需改写
   if (e && e.idleTimeout) return { kind: "slow", switchable: true, status: 504 };
+  // >2MiB 边缘重置且只读探针非 401：大请求被边缘网关直接 RST，不是账号/渠道故障——
+  // 按 slow 处理（零冷却、不计渠道熔断），交外层换号/换渠道（上游 large_payload_reset 语义）
+  if (e && e.largePayloadReset) return { kind: "slow", switchable: true, status: 502 };
   return { kind: "server", switchable: true, status: 502 }; // 5xx / 网络 / 超时
 }
 
